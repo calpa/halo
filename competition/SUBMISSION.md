@@ -42,4 +42,5 @@ count, model, sequence length, batch size, seed, repeats. Then one line per meas
 
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @calpa, 2026-12-09
+- All five acknowledgment points confirmed with a yes on 2026-12-09: acceptance into the Halo Competition and reading of the Competition Terms and the README of this branch; the cutoff (Dec 13, 11:59 PM PT); the `halo-competition` App on the private copy and how work is recorded; what the submission is, and that public code and a public writeup are conditions for a prize; the team rules.
