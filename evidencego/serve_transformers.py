@@ -5,10 +5,15 @@
 
 只實作評測會用的兩個端點：`GET /v1/models`、`POST /v1/chat/completions`（`messages`、`tools`、`temperature`、
 `max_tokens`）。模板用釘住的那一份（`evidencego/chat_templates/qwen3-instruct-2507.jinja`），跟訓練、vLLM 一樣。
-同時進來的請求湊成一批一起生（最多 `--batch` 個，最多等 `--wait-ms` 毫秒）。一批用同一個溫度：一批裡有要取樣的
-就整批取樣，所以一次評測只用一個溫度。工具呼叫吃 Qwen3 的 `<tool_call>{"name": …, "arguments": {…}}</tool_call>`。
-沒有 KV cache 跨請求留著，每一回合都重算整個對話。取樣的參數每一個都明寫（`sampling_kwargs`）。
-被切斷、JSON 不完整的工具呼叫不救，當一般的文字；vLLM 的 hermes 剖析器會救回來。
+
+一次生幾個：同時進來的請求湊成一批（最多 `--batch` 個，最多等 `--wait-ms` 毫秒），一次可以有好幾批輪流生
+（`--slots`）。每一批分段生（`--chunk` 個 token 一段）：寫完的請求每一段結束就先放走，不必等同一批裡寫得最長的
+那個。沒有 KV cache 跨請求留著，每一回合都重算整個對話。
+
+取樣跟評測用的 vLLM 一樣，參數每一個都明寫（`sampling_kwargs`；溫度 0.7 是 top_p 0.8、top_k 20）：一批用同一個溫度，
+所以一次評測只用一個溫度。
+工具呼叫吃 Qwen3 的 `<tool_call>{"name": …, "arguments": {…}}</tool_call>`；被切斷、JSON 不完整的工具呼叫不救，
+當一般的文字（vLLM 的 hermes 剖析器會救回來）。
 """
 
 from __future__ import annotations
@@ -27,6 +32,8 @@ from pathlib import Path
 TEMPLATE = Path(__file__).resolve().parent / "chat_templates" / "qwen3-instruct-2507.jinja"
 TEMPLATE_SHA256 = "64f85b198065"
 TOOL_CALL = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
+TOP_P = 0.8  # 模型 generation_config.json 的值，vLLM 預設會讀它；評測的協定也是這三個數
+TOP_K = 20
 
 
 def check_template() -> str:
@@ -38,15 +45,16 @@ def check_template() -> str:
 
 
 def sampling_kwargs(temperatures: list) -> dict:
-    """跟評測用的 vLLM 一樣：溫度 0 是貪心，其他溫度取樣而且沒有 top_k、top_p 是 1.0。
+    """跟評測用的 vLLM 一樣：溫度 0 是貪心；其他溫度是 temperature、top_p 0.8、top_k 20。
 
-    每一個都明寫。不帶的話 `generate` 會吃模型自己的 generation_config（Qwen3-4B-Instruct-2507 的是
-    do_sample、temperature 0.7、top_k 20、top_p 0.8），評審量到的就跟我們的表對不起來。
+    主表那些輪的 vLLM 沒有給 top_k、top_p，vLLM 預設讀模型目錄的 generation_config.json（Qwen3-4B-Instruct-2507
+    的是 temperature 0.7、top_k 20、top_p 0.8；server 的 log 有一行「overridden by the model's generation_config」），
+    所以溫度 0.7 實際上是這三個數。這裡每一個都明寫，評審量到的才跟主表對得起來。
     """
     sampled = [float(t) for t in temperatures if t not in (None, 0)]
     if not sampled:
         return {"do_sample": False}
-    return {"do_sample": True, "temperature": max(sampled), "top_p": 1.0, "top_k": 0}
+    return {"do_sample": True, "temperature": max(sampled), "top_p": TOP_P, "top_k": TOP_K}
 
 
 def cap_of(body: dict) -> int:
@@ -98,8 +106,30 @@ def completion(body: dict, text: str, token_ids: list[int], prompt_tokens: int) 
     }
 
 
+def stopped(tokens: list[int], eos: int, pad: int, cap: int) -> int | None:
+    """這一列寫完了就回傳它實際的長度（不含結束的 token），還沒寫完回 None。"""
+    for position, token in enumerate(tokens):
+        if token in (eos, pad):
+            return position
+    return cap if len(tokens) >= cap else None
+
+
+class Batch:
+    """一起生的一組請求：補在左邊的輸入、到現在為止每一列生出的 token、還有哪幾列在等。"""
+
+    def __init__(self, items: list[dict], ids, mask: object, prompt_tokens: list[int]) -> None:
+        self.items = items
+        self.ids = ids
+        self.mask = mask
+        self.prompt_tokens = prompt_tokens
+        self.tokens: list[list[int]] = [[] for _ in items]
+        self.waiting = list(range(len(items)))
+        self.cache = None
+        self.last = None
+
+
 class Engine:
-    def __init__(self, model: str, name: str, batch: int, wait_ms: int) -> None:
+    def __init__(self, model: str, name: str, batch: int, wait_ms: int, slots: int, chunk: int) -> None:
         # torch 跟 transformers 在這裡才 import：測試只 import 這個模組的純函式，機器上不必裝 torch
         import torch  # noqa: PLC0415
         from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415
@@ -108,6 +138,8 @@ class Engine:
         self.name = name
         self.batch = batch
         self.wait_s = wait_ms / 1000
+        self.slots = slots
+        self.chunk = chunk
         self.template = check_template()
         self.tokenizer = AutoTokenizer.from_pretrained(model)
         self.tokenizer.padding_side = "left"  # 新的 token 接在右邊，補的放左邊
@@ -120,66 +152,101 @@ class Engine:
         self.queue: queue.Queue = queue.Queue()
         threading.Thread(target=self.work, daemon=True).start()
 
-    def work(self) -> None:  # 只有這一條執行緒碰模型
-        while True:
-            batch = [self.queue.get()]
-            deadline = time.monotonic() + self.wait_s
-            while len(batch) < self.batch:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                try:
-                    batch.append(self.queue.get(timeout=remaining))
-                except queue.Empty:
-                    break
-            started = time.monotonic()
-            try:
-                self.run(batch)
-                done = "完成"
-            except Exception as error:  # 這一批每一個都回 500，伺服器不停
-                done = f"失敗：{error!r}"[:300]
-                for item in batch:
-                    item["reply"].put((500, {"error": {"message": done}}))
-            sys.stderr.write(f"[serve] 一批 {len(batch)} 個，{time.monotonic() - started:.1f} 秒，{done}\n")
-            sys.stderr.flush()
+    def encode(self, body: dict) -> tuple[str, int]:
+        prompt = self.tokenizer.apply_chat_template(
+            body["messages"],
+            tools=body.get("tools"),
+            add_generation_prompt=True,
+            chat_template=self.template,
+            tokenize=False,
+        )
+        return prompt, len(self.tokenizer(prompt, add_special_tokens=False)["input_ids"])
 
-    def run(self, batch: list[dict]) -> None:
-        torch = self.torch
-        texts, lengths = [], []
-        for item in batch:
-            body = item["body"]
-            prompt = self.tokenizer.apply_chat_template(
-                body["messages"],
-                tools=body.get("tools"),
-                add_generation_prompt=True,
-                chat_template=self.template,
-                tokenize=False,
-            )
-            texts.append(prompt)
-            lengths.append(len(self.tokenizer(prompt, add_special_tokens=False)["input_ids"]))
-        encoded = self.tokenizer(texts, add_special_tokens=False, padding=True, return_tensors="pt")
-        kwargs = sampling_kwargs([item["body"].get("temperature") for item in batch])
-        with torch.inference_mode():
-            out = self.model.generate(
-                **encoded,
-                max_new_tokens=max(cap_of(item["body"]) for item in batch),
+    def begin(self, items: list[dict]) -> Batch:
+        encoded = [self.encode(item["body"]) for item in items]
+        packed = self.tokenizer(
+            [text for text, _ in encoded], add_special_tokens=False, padding=True, return_tensors="pt"
+        )
+        return Batch(
+            items,
+            packed["input_ids"].to("cuda"),
+            packed["attention_mask"].to("cuda"),
+            [length for _, length in encoded],
+        )
+
+    def generate(self, group: Batch, **inputs):
+        bodies = [item["body"] for item in group.items]
+        with self.torch.inference_mode():
+            return self.model.generate(
+                **inputs,
+                max_new_tokens=self.chunk,
                 pad_token_id=self.tokenizer.pad_token_id,
                 eos_token_id=self.tokenizer.eos_token_id,
-                **kwargs,
+                return_dict_in_generate=True,
+                **sampling_kwargs([body.get("temperature") for body in bodies]),
             )
-        new = out[:, encoded["input_ids"].shape[1] :].tolist()
-        for row, item in enumerate(batch):
-            token_ids = new[row]
-            stop = next(
-                (
-                    i
-                    for i, t in enumerate(token_ids)
-                    if t in (self.tokenizer.pad_token_id, self.tokenizer.eos_token_id)
-                ),
-                len(token_ids),
+
+    def advance(self, group: Batch) -> None:
+        """一批生一段，寫完的列放走。"""
+        torch = self.torch
+        if group.cache is None:
+            out = self.generate(group, input_ids=group.ids, attention_mask=group.mask)
+            fresh = out.sequences[:, group.ids.shape[1] :]
+        else:
+            out = self.generate(group, input_ids=group.last, attention_mask=group.mask, past_key_values=group.cache)
+            fresh = out.sequences[:, 1:]
+        group.cache = out.past_key_values
+        group.last = out.sequences[:, -1:]
+        group.mask = torch.cat([group.mask, torch.ones_like(fresh, dtype=group.mask.dtype)], dim=1)
+        for row, token_ids in enumerate(fresh.tolist()):
+            group.tokens[row].extend(token_ids)
+        eos, pad = self.tokenizer.eos_token_id, self.tokenizer.pad_token_id
+        for row in list(group.waiting):
+            stop = stopped(group.tokens[row], eos, pad, cap_of(group.items[row]["body"]))
+            if stop is None:
+                continue
+            kept = group.tokens[row][:stop]
+            text = self.tokenizer.decode(kept, skip_special_tokens=True)
+            group.items[row]["reply"].put(
+                (200, completion(group.items[row]["body"], text, kept, group.prompt_tokens[row]))
             )
-            text = self.tokenizer.decode(token_ids[:stop], skip_special_tokens=True)
-            item["reply"].put((200, completion(item["body"], text, token_ids[:stop], lengths[row])))
+            group.waiting.remove(row)
+
+    def gather(self, pending: list[dict], wait_s: float) -> None:
+        deadline = time.monotonic() + wait_s
+        while len(pending) < self.batch:
+            try:
+                pending.append(self.queue.get(timeout=max(0.0, deadline - time.monotonic())))
+            except queue.Empty:
+                return
+
+    def work(self) -> None:  # 只有這一條執行緒碰模型
+        active: list[Batch] = []
+        while True:
+            if not active:
+                pending = [self.queue.get()]
+                self.gather(pending, self.wait_s)
+                active.append(self.begin(pending))
+            for group in list(active):
+                started = time.monotonic()
+                try:
+                    self.advance(group)
+                    done = f"{len(group.items) - len(group.waiting)} 比 {len(group.items)} 寫完"
+                except Exception as error:  # 這一批每一個還在等的都回 500，伺服器不停
+                    done = f"失敗：{error!r}"[:300]
+                    for row in group.waiting:
+                        group.items[row]["reply"].put((500, {"error": {"message": done}}))
+                    group.waiting = []
+                sys.stderr.write(
+                    f"[serve] 一批 {len(group.items)} 個，這一段 {time.monotonic() - started:.1f} 秒，{done}\n"
+                )
+                sys.stderr.flush()
+                if not group.waiting:
+                    active.remove(group)
+            if len(active) < self.slots and not self.queue.empty():  # 前面那批還在等寫得長的，新的請求開另一批
+                pending = [self.queue.get_nowait()]
+                self.gather(pending, self.wait_s)
+                active.append(self.begin(pending))
 
 
 def main() -> None:
@@ -188,10 +255,12 @@ def main() -> None:
     parser.add_argument("--name", required=True)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--batch", type=int, default=32)  # 32 列乘 7000 個 token 的 KV 大約 32 GB
     parser.add_argument("--wait-ms", type=int, default=200)
+    parser.add_argument("--slots", type=int, default=2)
+    parser.add_argument("--chunk", type=int, default=32)
     args = parser.parse_args()
-    engine = Engine(args.model, args.name, args.batch, args.wait_ms)
+    engine = Engine(args.model, args.name, args.batch, args.wait_ms, args.slots, args.chunk)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *unused) -> None:

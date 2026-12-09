@@ -5,7 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from evidencego import holdout_stats, relay_contract, serve_transformers, stamp_eval, step_diag, train_stats
+from evidencego import (
+    compare_servers,
+    holdout_stats,
+    relay_contract,
+    serve_transformers,
+    stamp_eval,
+    step_diag,
+    train_stats,
+)
 
 
 def _checkpoint(path: Path, step: int, weights: bool = True) -> Path:
@@ -86,6 +94,7 @@ def test_stamp_reads_the_settings_that_really_ran_from_the_meta(
     stamp_eval.stamp_json(result, entry)
     stamped = json.loads(result.read_text(encoding="utf-8"))["protocol"]
     assert (stamped["max_tokens"], stamped["temperature"]) == (32768, 0.7)
+    assert (stamped["top_p"], stamped["top_k"]) == (0.8, 20)  # vLLM 預設讀模型的 generation_config
 
 
 def test_stamp_keeps_a_list_json_and_writes_a_protocol_sidecar(
@@ -200,14 +209,45 @@ def test_transformers_server_parses_hermes_tool_calls_and_names_the_cut() -> Non
 
 
 def test_transformers_server_spells_out_sampling_like_vllm() -> None:
-    # 不帶的話 generate 會吃模型自己的 generation_config（do_sample、top_k 20、top_p 0.8）
+    # 主表的 vLLM 沒有給 top_k、top_p，預設讀模型的 generation_config（top_k 20、top_p 0.8）；
+    # generate 不帶的話也會吃 generation_config，可是 do_sample 在溫度 0 的時候會被它打開，所以每一個都明寫
     assert serve_transformers.sampling_kwargs([0, 0, None]) == {"do_sample": False}
     assert serve_transformers.sampling_kwargs([0.7, 0.7]) == {
         "do_sample": True,
         "temperature": 0.7,
-        "top_p": 1.0,
-        "top_k": 0,
+        "top_p": 0.8,
+        "top_k": 20,
     }
     body = {"model": "e2b", "max_tokens": 4}
     cut = serve_transformers.completion(body, '<tool_call>{"name": "x", "arguments": {}}</tool_call>', [1, 2, 3, 4], 1)
     assert cut["choices"][0]["finish_reason"] == "length"  # 撞上限的回合即使有完整的工具呼叫也算 length
+    assert serve_transformers.stopped([5, 6, 2, 9], 2, 0, 8) == 2
+    assert serve_transformers.stopped([5, 6, 7], 2, 0, 3) == 3  # 寫到上限還沒結束：回傳上限的長度
+    assert serve_transformers.stopped([5, 6, 7], 2, 0, 8) is None
+
+
+def test_compare_servers_lists_the_first_turn_that_differs() -> None:
+    def episode(identifier: str, *turns) -> dict:
+        messages = []
+        for content, name, arguments in turns:
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": [{"function": {"name": name, "arguments": arguments}}],
+                }
+            )
+        return {"id": identifier, "messages": messages}
+
+    same = compare_servers.compare(
+        episode("a", ("查", "lookup", '{"q": "x"}')), episode("a", (" 查\n", "lookup", '{"q":"x"}'))
+    )
+    assert same == {"id": "a", "turns": [1, 1], "same": True}  # 參數的空白、內文頭尾的空白不算差
+    other = compare_servers.compare(
+        episode("a", ("查", "lookup", '{"q": "x"}')), episode("a", ("查", "lookup", '{"q": "y"}'))
+    )
+    assert (other["same"], other["first_diff_turn"], other["what"]) == (False, 1, "tool_arguments")
+    shorter = compare_servers.compare(
+        episode("a", ("查", "lookup", "{}"), ("完", "finish", "{}")), episode("a", ("查", "lookup", "{}"))
+    )
+    assert (shorter["same"], shorter["first_diff_turn"], shorter["what"]) == (False, 2, "turn_count")

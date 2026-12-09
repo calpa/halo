@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""把這一輪評測的協定寫進輸出檔：模板（路徑、sha256）、每一回合的生成上限、溫度、提示版本、arm。
+"""把這一輪評測的協定寫進輸出檔：模板（路徑、sha256）、每一回合的生成上限、溫度（取樣的時候還有 top_p 0.8、top_k 20）、
+提示版本、arm。
 
     python -m evidencego.stamp_eval OUT.json OUT.jsonl --max_tokens 2048 --temperature 0 --prompt_variant base --arm E2b
 
@@ -34,6 +35,9 @@ def protocol(max_tokens: int | None, temperature: float | None, prompt_variant: 
         },
         "max_tokens": max_tokens,
         "temperature": temperature,
+        # 評測的 OpenAI 呼叫沒有給 top_k、top_p；vLLM 預設讀模型目錄的 generation_config.json，所以取樣的時候是這兩個數
+        "top_p": 0.8 if temperature else None,
+        "top_k": 20 if temperature else None,
     }
 
 
