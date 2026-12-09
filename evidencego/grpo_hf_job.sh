@@ -5,7 +5,7 @@
 # → torchrun 跑我們的 wrapper（它會註冊 evidencego、訓練完把最後一步的權重推給 server）
 # → 核對這一棒的起訖合約 → 有給 --run-dir 的時候，對同一台 server 跑留出集的驗證。
 #
-#   bash evidencego/grpo_hf_job.sh --config <yaml> --end-step 10 --run-dir DIR -- --key=value …
+#   bash evidencego/grpo_hf_job.sh --config <yaml> --end-step 10 --run-dir DIR -- --key=value …   # DIR 不能在 yaml 的 output_dir 裡面
 #   bash evidencego/grpo_hf_job.sh --config <yaml> --end-step 20 --run-dir DIR \
 #        --resume-from /outputs/…/checkpoint-10 --expect-step 10
 #
@@ -100,6 +100,12 @@ PY
 )
 [ -z "$RESUME_FROM" ] || [ "$EFFECTIVE_RESUME" = "$RESUME_FROM" ] || { echo "[grpo] 生效的接棒路徑是 $EFFECTIVE_RESUME，不是 $RESUME_FROM" >&2; exit 1; }
 [ "$EFFECTIVE_STEPS" = "$END_STEP" ] || { echo "[grpo] 生效的 max_steps 是 $EFFECTIVE_STEPS，不是 $END_STEP" >&2; exit 1; }
+# Halo 要求 output_dir 是空的（或帶 resume_from_checkpoint 接棒）：留出驗證的輸出不能放在它裡面
+if [ -n "$RUN_DIR" ] && [ "$EFFECTIVE_OUT" != "-" ]; then
+  case "$RUN_DIR/" in
+    "$EFFECTIVE_OUT"/*) echo "[grpo] --run-dir 不能在 output_dir 裡面：$RUN_DIR 在 $EFFECTIVE_OUT 裡。放到別的目錄，例如 ${EFFECTIVE_OUT}-runs/<棒次>" >&2; exit 2 ;;
+  esac
+fi
 [ -z "$RESUME_FROM" ] || python -m evidencego.relay_contract --resume-from "$RESUME_FROM" --expect-step "$EXPECT_STEP" --end-step "$END_STEP"
 echo "[grpo] config=$CONFIG nproc=$NPROC server=$HOSTPORT 起點=yaml 的 model_name_or_path${RESUME_FROM:+（從 $RESUME_FROM 的 checkpoint 載 policy）} 請求的模型名=$EXPECT_MODEL"
 

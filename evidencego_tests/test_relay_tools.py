@@ -86,3 +86,17 @@ def test_stamp_reads_the_settings_that_really_ran_from_the_meta(
     stamp_eval.stamp_json(result, entry)
     stamped = json.loads(result.read_text(encoding="utf-8"))["protocol"]
     assert (stamped["max_tokens"], stamped["temperature"]) == (32768, 0.7)
+
+
+def test_stamp_keeps_a_list_json_and_writes_a_protocol_sidecar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stamp_eval.chat_template, "PINNED_CHAT_TEMPLATE_SHA256", "abc")
+    monkeypatch.setattr(stamp_eval.chat_template, "pinned_chat_template_sha256", lambda: "abc")
+    result = tmp_path / "e2-1.json"
+    result.write_text(json.dumps([{"reward": 1.5}, {"reward": 2.0}]), encoding="utf-8")
+    entry = stamp_eval.protocol(32768, 0.7, "base", "E2b")
+    sidecar = stamp_eval.stamp_json(result, entry)
+    assert sidecar == tmp_path / "e2-1.protocol.json"
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["arm"] == "E2b"
+    assert json.loads(result.read_text(encoding="utf-8")) == [{"reward": 1.5}, {"reward": 2.0}]

@@ -37,12 +37,23 @@ def protocol(max_tokens: int | None, temperature: float | None, prompt_variant: 
     }
 
 
-def stamp_json(path: Path, entry: dict) -> None:
+def stamp_json(path: Path, entry: dict) -> Path | None:
+    """把 protocol 寫進 JSON 的頂層。eval 指令的輸出是一列一個物件、頂層是 list，寫不進去：
+    這時候另存一份 <檔名>.protocol.json，回傳它的路徑；寫進原本的檔就回傳 None。"""
     data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, list):
+        sidecar = (
+            path.with_name(path.name[: -len(".json")] + ".protocol.json")
+            if path.suffix == ".json"
+            else path.with_name(path.name + ".protocol.json")
+        )
+        sidecar.write_text(json.dumps(entry, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return sidecar
     if not isinstance(data, dict):
-        raise SystemExit(f"{path} 的頂層不是物件，不寫")
+        raise SystemExit(f"{path} 的頂層既不是物件也不是 list，不寫")
     data[KEY] = {**(data.get(KEY) or {}), **entry}
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return None
 
 
 def stamp_jsonl(path: Path, entry: dict) -> None:
@@ -84,13 +95,14 @@ def main() -> None:
     if max_tokens is None or temperature is None:
         raise SystemExit("沒有軌跡檔就一定要給 --max_tokens 跟 --temperature")
     entry = protocol(max_tokens, temperature, args.prompt_variant, args.arm)
-    stamp_json(args.json, entry)
+    sidecar = stamp_json(args.json, entry)
     if args.jsonl is not None:
         stamp_jsonl(args.jsonl, entry)
     template = entry["chat_template"]["sha256"]
     print(
         f"[stamp] {args.json.name}：模板 {template[:12]}，上限 {entry['max_tokens']}，溫度 {entry['temperature']}，"
-        f"提示 {entry['prompt_variant']}，arm {entry['arm'] or '-'}",
+        f"提示 {entry['prompt_variant']}，arm {entry['arm'] or '-'}"
+        + (f"（JSON 另存 {sidecar.name}）" if sidecar else ""),
         flush=True,
     )
 
