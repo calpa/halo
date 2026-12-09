@@ -3,7 +3,7 @@
 #   - 每回合的生成上限放回 4096（1024 的截斷率 0.81 到 1.0，等於獎勵在罰截斷；8192 會讓一個 job 少掉一半的步數）
 #   - output_dir 在 bucket（trainer job 把 calpaliu/halo-runs 掛在 /outputs），checkpoint 留在 itsuki-e3/ 底下
 #   - save_only_model: true：每個 checkpoint 只有模型（8 GB），接棒的時候優化器重新開始；完整續跑每個要 50 GB 以上
-#   - 每一棒 10 步：--end-step 覆蓋 max_steps 跟 save_steps；第二棒起帶 --resume
+#   - 每一棒 10 步：--end-step 覆蓋 max_steps，--save_steps 固定 5（每 5 步存一次）；第二棒起帶 --resume
 # 驗證不在這裡（eval_strategy: no）：訓練完在同一個 job 裡對 vLLM server 跑訓練集切出來的 5%（150 列），
 # 由 evidencego/grpo_hf_job.sh 負責；測試集留到最後的正式評測。
 #
@@ -68,10 +68,9 @@ gradient_checkpointing_kwargs:
 output_dir: /outputs/itsuki-e3/grpo-e3-s20261209
 eval_strategy: "no"
 save_strategy: "steps"
-save_steps: 10
+save_steps: 5
 save_total_limit: 1
 save_only_model: true
-save_strategy: "no"
 
 # --- Logging ---
 logging_steps: 1

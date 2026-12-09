@@ -17,6 +17,9 @@ from collections import Counter
 
 TEST_SIZE = 0.05
 SEED = 42
+# 2026-12-09 的訓練集（seed 20261207、3000 列）切出來的 150 列。固定這一份：E1 的起點跟每一棒結束的驗證都用它，
+# 數字才比得了。同一份也放在 bucket 的 itsuki-e3/val-5pct-seed42-a454bd11.jsonl。
+EXPECTED_SHA256 = "a454bd11924f15b664c3e242ccddabc01014511db0cff6665804cb8be6948530"
 
 
 def make_val_split(train: str) -> list[dict]:
@@ -31,6 +34,7 @@ def main() -> int:
     parser.add_argument("--train", default="evidencego_data/train.jsonl")
     parser.add_argument("--out", default="evidencego_data/val.jsonl")
     parser.add_argument("--check-halo", action="store_true", help="跟 Halo 自己的切法對一次")
+    parser.add_argument("--allow-other-digest", action="store_true", help="訓練集換了的時候用：不核對固定的 sha256")
     args = parser.parse_args()
 
     rows = make_val_split(args.train)
@@ -42,6 +46,9 @@ def main() -> int:
     families = dict(Counter(row["family"] for row in rows))
     sys.stdout.write(f"[val] {len(rows)} 列寫到 {args.out}，sha256 {digest[:16]}，各家族 {families}\n")
 
+    if digest != EXPECTED_SHA256 and not args.allow_other_digest:
+        sys.stderr.write(f"[val] sha256 {digest} 不是固定的那一份（{EXPECTED_SHA256}），換了訓練集嗎？\n")
+        return 1
     if args.check_halo:
         from halo.data.sources.loading import (  # noqa: PLC0415  # Halo 要 torch，只在映像檔裡載得動
             load_dataset_split,
