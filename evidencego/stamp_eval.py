@@ -20,12 +20,14 @@ from evidencego import chat_template
 KEY = "protocol"
 
 
-def protocol(max_tokens: int | None, temperature: float | None, prompt_variant: str, arm: str) -> dict:
+def protocol(
+    max_tokens: int | None, temperature: float | None, prompt_variant: str, arm: str, sampling: dict | None = None
+) -> dict:
     actual = chat_template.pinned_chat_template_sha256()
     expected = chat_template.PINNED_CHAT_TEMPLATE_SHA256
     if actual != expected:
         raise SystemExit(f"釘住的模板變了：{actual}（常數是 {expected}）")
-    return {
+    entry = {
         "arm": arm,
         "prompt_variant": prompt_variant,
         "chat_template": {
@@ -35,10 +37,10 @@ def protocol(max_tokens: int | None, temperature: float | None, prompt_variant: 
         },
         "max_tokens": max_tokens,
         "temperature": temperature,
-        # 評測的 OpenAI 呼叫沒有給 top_k、top_p；vLLM 預設讀模型目錄的 generation_config.json，所以取樣的時候是這兩個數
-        "top_p": 0.8 if temperature else None,
-        "top_k": 20 if temperature else None,
     }
+    if sampling is not None:  # Halo 的評測每個請求自己送的取樣參數，從軌跡檔的 meta 讀，不寫死
+        entry["sampling"] = sampling
+    return entry
 
 
 def stamp_json(path: Path, entry: dict) -> Path | None:
@@ -72,14 +74,24 @@ def stamp_jsonl(path: Path, entry: dict) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def actual_settings(jsonl: Path) -> tuple[object, object]:
-    """軌跡檔第一行的 meta 記著真正跑過的設定（rollout.max_tokens、rollout.temperature）。"""
+def actual_settings(jsonl: Path) -> tuple[object, object, dict | None]:
+    """軌跡檔第一行的 meta 記著真正跑過的設定（rollout.max_tokens、rollout.temperature，跟取樣的參數）。
+
+    回傳（上限、溫度、取樣的參數或 None）。取樣的參數有 top_p、top_k（-1 或 0 是關掉）、min_p、repetition_penalty，
+    meta 裡有才回傳。
+    """
     with jsonl.open(encoding="utf-8") as handle:
         first = handle.readline()
     meta = json.loads(first)
     if "rollout" not in meta or "messages" in meta:
         raise SystemExit(f"{jsonl} 的第一行不是 meta，讀不到實際的設定")
-    return meta["rollout"].get("max_tokens"), meta["rollout"].get("temperature")
+    rollout = meta["rollout"]
+    sampling = {key: rollout[key] for key in ("top_p", "top_k", "min_p", "repetition_penalty") if key in rollout}
+    if not sampling:
+        return rollout.get("max_tokens"), rollout.get("temperature"), None
+    if sampling.get("top_k") is not None and float(sampling["top_k"]) <= 0:
+        sampling["top_k"] = "off"
+    return rollout.get("max_tokens"), rollout.get("temperature"), sampling
 
 
 def main() -> None:
@@ -91,21 +103,21 @@ def main() -> None:
     ap.add_argument("--prompt_variant", required=True)
     ap.add_argument("--arm", default="")
     args = ap.parse_args()
-    max_tokens, temperature = args.max_tokens, args.temperature
+    max_tokens, temperature, sampling = args.max_tokens, args.temperature, None
     if args.jsonl is not None and (max_tokens is None or temperature is None):
-        actual_tokens, actual_temperature = actual_settings(args.jsonl)
+        actual_tokens, actual_temperature, sampling = actual_settings(args.jsonl)
         max_tokens = actual_tokens if max_tokens is None else max_tokens
         temperature = actual_temperature if temperature is None else temperature
     if max_tokens is None or temperature is None:
         raise SystemExit("沒有軌跡檔就一定要給 --max_tokens 跟 --temperature")
-    entry = protocol(max_tokens, temperature, args.prompt_variant, args.arm)
+    entry = protocol(max_tokens, temperature, args.prompt_variant, args.arm, sampling)
     sidecar = stamp_json(args.json, entry)
     if args.jsonl is not None:
         stamp_jsonl(args.jsonl, entry)
     template = entry["chat_template"]["sha256"]
     print(
         f"[stamp] {args.json.name}：模板 {template[:12]}，上限 {entry['max_tokens']}，溫度 {entry['temperature']}，"
-        f"提示 {entry['prompt_variant']}，arm {entry['arm'] or '-'}"
+        f"取樣 {entry.get('sampling') or '-'}，提示 {entry['prompt_variant']}，arm {entry['arm'] or '-'}"
         + (f"（JSON 另存 {sidecar.name}）" if sidecar else ""),
         flush=True,
     )

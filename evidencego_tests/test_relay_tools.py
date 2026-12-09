@@ -89,13 +89,36 @@ def test_stamp_reads_the_settings_that_really_ran_from_the_meta(
     trajectories.write_text(
         json.dumps({"rollout": {"max_tokens": 32768, "temperature": 0.7}}) + "\n", encoding="utf-8"
     )
-    assert stamp_eval.actual_settings(trajectories) == (32768, 0.7)
-    max_tokens, temperature = stamp_eval.actual_settings(trajectories)
-    entry = stamp_eval.protocol(max_tokens, temperature, "base", "E2b")
+    assert stamp_eval.actual_settings(trajectories) == (32768, 0.7, None)  # meta 沒有取樣的參數
+    max_tokens, temperature, sampling = stamp_eval.actual_settings(trajectories)
+    entry = stamp_eval.protocol(max_tokens, temperature, "base", "E2b", sampling)
     stamp_eval.stamp_json(result, entry)
     stamped = json.loads(result.read_text(encoding="utf-8"))["protocol"]
     assert (stamped["max_tokens"], stamped["temperature"]) == (32768, 0.7)
-    assert (stamped["top_p"], stamped["top_k"]) == (0.8, 20)  # vLLM 預設讀模型的 generation_config
+    assert "sampling" not in stamped  # 不寫死任何取樣的數：meta 沒有就不寫
+
+
+def test_stamp_writes_the_sampling_parameters_halo_really_sent(tmp_path: Path) -> None:
+    trajectories = tmp_path / "e0-1.jsonl"
+    trajectories.write_text(
+        json.dumps(
+            {
+                "rollout": {
+                    "max_tokens": 2048,
+                    "temperature": 0.7,
+                    "top_p": 0.95,
+                    "top_k": -1,
+                    "min_p": 0.0,
+                    "repetition_penalty": 1.0,
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    max_tokens, temperature, sampling = stamp_eval.actual_settings(trajectories)
+    assert sampling == {"top_p": 0.95, "top_k": "off", "min_p": 0.0, "repetition_penalty": 1.0}  # top_k -1 是關掉
+    assert stamp_eval.protocol(max_tokens, temperature, "base", "E0", sampling)["temperature"] == 0.7
 
 
 def test_stamp_keeps_a_list_json_and_writes_a_protocol_sidecar(
@@ -187,74 +210,122 @@ def test_train_stats_read_the_overall_keys_not_the_per_template_ones() -> None:
     assert failed["passes"] is False
 
 
-def test_transformers_server_parses_hermes_tool_calls_and_names_the_cut() -> None:
-    text = '先查證。<tool_call>\n{"name": "lookup", "arguments": {"q": "發票"}}\n</tool_call>'
-    body = {"model": "e2b", "max_tokens": 8}
-    reply = serve_transformers.completion(body, text, list(range(6)), 1200)
-    message = reply["choices"][0]["message"]
-    assert message["content"] == "先查證。"
-    assert [call["function"]["name"] for call in message["tool_calls"]] == ["lookup"]
-    assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {"q": "發票"}
-    assert reply["choices"][0]["finish_reason"] == "tool_calls"
-    assert reply["usage"] == {"prompt_tokens": 1200, "completion_tokens": 6, "total_tokens": 1206}
-
-    plain = serve_transformers.completion(body, "沒有工具。", list(range(4)), 10)
-    assert plain["choices"][0]["message"] == {"role": "assistant", "content": "沒有工具。", "tool_calls": None}
-    assert plain["choices"][0]["finish_reason"] == "stop"
-    assert (
-        serve_transformers.completion(body, "寫到上限", list(range(8)), 10)["choices"][0]["finish_reason"] == "length"
+def test_transformers_server_parses_tool_calls_exactly_like_vllm_hermes() -> None:
+    parse = serve_transformers.parse_assistant
+    two = (
+        '<tool_call>\n{"name": "lookup", "arguments": {"q": "x"}}\n</tool_call>\n'
+        '<tool_call>\n{"name": "approval", "arguments": {"id": 7}}\n</tool_call>'
     )
+    first = {"type": "function", "function": {"name": "lookup", "arguments": '{"q": "x"}'}}
+    second = {"type": "function", "function": {"name": "approval", "arguments": '{"id": 7}'}}
+    # 1. 多個呼叫
+    assert parse(two) == (None, [first, second])
+    # 2. 夾前後文字：內文只取第一個 <tool_call> 之前的字，後面的不算
+    assert parse("先查。" + two + "之後的話") == ("先查。", [first, second])
+    # 3. 合法之後接一個壞的：整則原文當內文、零個呼叫（缺 name 或 arguments 也一樣）
+    bad = '先查。<tool_call>\n{"name": "lookup", "arguments": {}}\n</tool_call><tool_call>\n{"name": "x", "arguments": }\n</tool_call>'
+    assert parse(bad) == (bad, [])
+    missing = '<tool_call>\n{"name": "lookup"}\n</tool_call>'
+    assert parse(missing) == (missing, [])
+    # 4. JSON 完整、缺收尾標籤（截斷的時候）：算
+    unclosed = "查。<tool_call>\n" + '{"name": "lookup", "arguments": {"q": "y"}}'
+    assert parse(unclosed) == (
+        "查。",
+        [{"type": "function", "function": {"name": "lookup", "arguments": '{"q": "y"}'}}],
+    )
+    # 沒有 <tool_call>：整段是內文
+    assert parse("只是文字") == ("只是文字", [])
+    assert parse("") == ("", [])
 
-    broken = serve_transformers.completion(body, '<tool_call>{"name": "x", "arguments": }</tool_call>', [1], 1)
-    assert broken["choices"][0]["message"]["tool_calls"] is None  # 壞掉的呼叫不硬湊，照 vLLM 的作法當一般的文字
 
-
-def test_transformers_server_spells_out_sampling_like_vllm() -> None:
-    # 主表的 vLLM 沒有給 top_k、top_p，預設讀模型的 generation_config（top_k 20、top_p 0.8）；
-    # generate 不帶的話也會吃 generation_config，可是 do_sample 在溫度 0 的時候會被它打開，所以每一個都明寫
-    assert serve_transformers.sampling_kwargs([0, 0, None]) == {"do_sample": False}
-    assert serve_transformers.sampling_kwargs([0.7, 0.7]) == {
-        "do_sample": True,
-        "temperature": 0.7,
-        "top_p": 0.8,
-        "top_k": 20,
-    }
-    body = {"model": "e2b", "max_tokens": 4}
-    cut = serve_transformers.completion(body, '<tool_call>{"name": "x", "arguments": {}}</tool_call>', [1, 2, 3, 4], 1)
-    assert cut["choices"][0]["finish_reason"] == "length"  # 撞上限的回合即使有完整的工具呼叫也算 length
-    assert serve_transformers.stopped([5, 6, 2, 9], 2, 0, 8) == 2
-    assert serve_transformers.stopped([5, 6, 7], 2, 0, 3) == 3  # 寫到上限還沒結束：回傳上限的長度
+def test_transformers_server_names_a_cut_turn_length_even_with_a_complete_call() -> None:
+    text = '<tool_call>\n{"name": "finish", "arguments": {"summary": "好"}}\n</tool_call>'
+    body = {"model": "e0", "max_tokens": 4}
+    assert serve_transformers.completion(body, text, [1, 2, 3, 4], 10)["choices"][0]["finish_reason"] == "length"
+    whole = serve_transformers.completion(body, text, [1, 2], 10)
+    message = whole["choices"][0]["message"]
+    assert whole["choices"][0]["finish_reason"] == "tool_calls"
+    assert message["tool_calls"][0]["function"] == {
+        "name": "finish",
+        "arguments": '{"summary": "好"}',
+    }  # 參數是 JSON 字串
+    assert message["tool_calls"][0]["id"].startswith("call_")
+    assert whole["usage"] == {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
+    assert serve_transformers.stopped([5, 6, 2, 9], 2, 0, 8) == 2  # 碰到結束的 token
+    assert serve_transformers.stopped([5, 6, 7], 2, 0, 3) == 3  # 寫到上限還沒結束
     assert serve_transformers.stopped([5, 6, 7], 2, 0, 8) is None
 
 
-def test_compare_servers_lists_the_first_turn_that_differs() -> None:
-    def episode(identifier: str, *turns) -> dict:
-        messages = []
-        for content, name, arguments in turns:
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": content,
-                    "tool_calls": [{"function": {"name": name, "arguments": arguments}}],
-                }
-            )
-        return {"id": identifier, "messages": messages}
+def test_transformers_server_takes_sampling_parameters_from_the_request_like_vllm() -> None:
+    # Halo 的評測每個請求自己送 temperature、top_p 0.95、top_k -1、min_p 0.0、repetition_penalty 1.0
+    sampled = {"temperature": 0.7, "top_p": 0.95, "top_k": -1, "min_p": 0.0, "repetition_penalty": 1.0}
+    assert serve_transformers.sampling_kwargs([sampled, sampled]) == {
+        "do_sample": True,
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "top_k": 0,  # transformers 的 top_k 0 是關掉
+        "min_p": 0.0,
+        "repetition_penalty": 1.0,
+    }
+    assert serve_transformers.sampling_kwargs([{"temperature": 0, "top_p": 0.95}, {"temperature": 0.0}]) == {
+        "do_sample": False
+    }
+    # 沒帶的不傳：讓 transformers 讀模型的 generation_config（跟 vLLM 的 fallback 一樣）
+    assert serve_transformers.sampling_kwargs([{"temperature": 1.0}]) == {"do_sample": True, "temperature": 1.0}
 
+
+def test_transformers_server_scales_how_many_rows_generate_at_once_with_the_gpu_memory() -> None:
+    per_token = 2 * 36 * 8 * 128 * 2  # K 跟 V、36 層、8 個 KV 的頭、128、bf16
+    assert serve_transformers.row_budget(85_900_000_000, per_token) == 39  # 80 GB 的卡
+    assert serve_transformers.row_budget(151_800_000_000, per_token) == 69  # H200
+    assert serve_transformers.row_budget(1_000_000_000, per_token) == 1  # 再小也留一列
+
+
+def _episode(identifier: str, *turns: tuple[str, str, str], **fields) -> dict:
+    messages = [
+        {"role": "assistant", "content": content, "tool_calls": [{"function": {"name": name, "arguments": arguments}}]}
+        for content, name, arguments in turns
+    ]
+    return {
+        "id": identifier,
+        "index": 0,
+        "messages": messages,
+        "reward": 2.0,
+        "success": True,
+        "truncated": False,
+        "stats": {"tool_calls": len(turns)},
+        **fields,
+    }
+
+
+def test_compare_servers_reports_the_turns_and_the_whole_episode_per_row() -> None:
     same = compare_servers.compare(
-        episode("a", ("查", "lookup", '{"q": "x"}')), episode("a", (" 查\n", "lookup", '{"q":"x"}'))
+        _episode("a", ("查", "lookup", '{"q": "x"}')), _episode("a", (" 查\n", "lookup", '{"q":"x"}'))
     )
-    assert same == {"id": "a", "turns": [1, 1], "same": True}  # 參數的空白、內文頭尾的空白不算差
+    assert (same["same"], same["turns_same"], same["outcome_same"]) == (True, True, True)  # 參數跟內文頭尾的空白不算差
     other = compare_servers.compare(
-        episode("a", ("查", "lookup", '{"q": "x"}')), episode("a", ("查", "lookup", '{"q": "y"}'))
+        _episode("a", ("查", "lookup", '{"q": "x"}')), _episode("a", ("查", "lookup", '{"q": "y"}'))
     )
     assert (other["same"], other["first_diff_turn"], other["what"]) == (False, 1, "tool_arguments")
     shorter = compare_servers.compare(
-        episode("a", ("查", "lookup", "{}"), ("完", "finish", "{}")), episode("a", ("查", "lookup", "{}"))
+        _episode("a", ("查", "lookup", "{}"), ("完", "finish", "{}")), _episode("a", ("查", "lookup", "{}"))
     )
     assert (shorter["same"], shorter["first_diff_turn"], shorter["what"]) == (False, 2, "turn_count")
+    capped = compare_servers.compare(
+        _episode("a", ("查", "lookup", "{}")),
+        _episode(
+            "a", ("查", "lookup", "{}"), stats={"tool_calls": 1, "length_capped": True}, success=False, reward=1.5
+        ),
+    )
+    assert (capped["turns_same"], capped["outcome_same"], capped["what"]) == (
+        True,
+        False,
+        "outcome:reward,success,length_capped",
+    )
+    assert compare_servers.ordered_ids({"b": {"id": "b", "index": 2}, "a": {"id": "a", "index": 1}}, 10) == ["a", "b"]
 
 
-def test_judge_summary_counts_unfinished_rows_as_zero() -> None:
+def test_judge_summary_counts_unfinished_and_missing_rows_as_zero() -> None:
     rows = [
         {"id": "a", "reward": 2.0, "success": True, "group": "normal"},
         {"id": "b", "reward": 1.0, "success": False, "group": "normal"},
@@ -266,13 +337,22 @@ def test_judge_summary_counts_unfinished_rows_as_zero() -> None:
         },
         {"id": "d", "generation_error": "boom"},
     ]
-    summary = judge_summary.summarize(rows, 1440)
-    assert (summary["rows"], summary["finished"], summary["unfinished"]) == (4, 2, 2)
-    assert (summary["stopped_by_wall_clock"], summary["other_errors"], summary["incomplete"]) == (1, 1, False)
-    assert (summary["mean_reward"], summary["success@1"]) == (0.75, 0.25)  # 沒跑完的兩列算 0、False（WP15b）
+    summary = judge_summary.summarize(rows, 1440, expected_rows=6)
+    assert (summary["rows_planned"], summary["rows"], summary["rows_missing"]) == (6, 4, 2)
+    assert (summary["finished"], summary["stopped_by_wall_clock"], summary["other_errors"], summary["incomplete"]) == (
+        2,
+        1,
+        1,
+        False,
+    )
+    assert summary["mean_reward"] == 0.5  # (2 + 1) 除以計畫的 6 列：沒跑完的、沒有紀錄的都算 0（WP15b）
+    assert summary["success@1"] == round(1 / 6, 4)
     assert summary["mean_reward_finished_rows"] == 1.5  # 只給參考
-    assert summary["headline"] == "1 列沒跑完，原因是牆鐘（滿 1440 秒就不再接新的回合），這些列算 0"
     assert summary["mean_reward_by_family"] == {"normal": 1.5, "": 0.0}
+    assert summary["headline"] == (
+        "1 列沒跑完，原因是牆鐘（滿 1440 秒就不再生）、1 列沒跑完，原因是別的錯誤、"
+        "2 列沒有紀錄（計畫 6 列，檔案裡只有 4 列），這些列都算 0"
+    )
     many = judge_summary.summarize([{"id": str(i), "generation_error": "wall_clock"} for i in range(31)], 60)
     assert many["incomplete"] is True and (many["mean_reward"], many["success@1"]) == (0.0, 0.0)
     assert judge_summary.summarize(rows[:2], 1440)["headline"] == "2 列全部跑完"

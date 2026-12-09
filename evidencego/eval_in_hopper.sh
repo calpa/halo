@@ -1,27 +1,46 @@
 #!/usr/bin/env bash
 # 提交件的 eval_command：評審的映像檔（hopper-1.3.0）裡沒有 vLLM，用 evidencego/serve_transformers.py 起伺服器。
-# 協定（miku 2026-12-10 定的）：測試集 300 列、溫度 0（貪心）、base 提示、每一回合上限 2048、一個 seed；
-# 牆鐘保護：第一個請求進來以後滿 24 分鐘（EVAL_BUDGET_S）就不再接新的回合；沒跑完的列算 0，總結寫明幾列、為什麼。
+#   bash evidencego/eval_in_hopper.sh [模型] [seed]
+# 協定：測試集 300 列、base 提示、每一回合上限 2048；牆鐘保護 24 分鐘（從這個指令啟動算），到期以後還沒寫完的列
+# 不再生、算 0，總結寫明幾列、為什麼。有給 seed 就照主表的協定：溫度 0.7、這個 seed 當這一輪的名字；沒給是溫度 0（貪心）。
 #
-#   bash evidencego/eval_in_hopper.sh                                  # E0：原始模型
-#   EVAL_MODEL=calpaliu/evidencego-e2b-qwen3-4b EVAL_ARM=E2b bash evidencego/eval_in_hopper.sh
-#
-# stdout 的第一行是給評審看的（幾列沒跑完、原因是什麼），接著是總結的 JSON；評測自己的輸出都在輸出目錄的 run.log。
-# 輸出目錄照順序試：EVAL_OUT 指定的、repo 底下的 eval-output、系統暫存目錄；選中的那個會印出來，三個都不能寫才退出 1。
-# 沒跑完的列不算失敗：退出碼是 0。評測自己沒跑完（非 0 退出）才退出 1。
+# 介面（環境變數；模型跟 seed 也可以用第一、第二個參數給）：
+#   EVAL_MODEL      模型：Hub 的 repo 或路徑。預設 Qwen/Qwen3-4B-Instruct-2507。
+#   EVAL_SEED       有給：溫度 0.7，seed 當輸出檔名跟 protocol 裡的名字。伺服器啟動的時候下這個種子；一批一起生，
+#                   沒辦法逐請求下種子，所以每一輪是獨立的抽樣，跟主表的三個 seed 一樣不能重現。
+#   EVAL_ARM        arm 的名字，寫進輸出檔名跟 protocol。預設 E0；不是原始模型一定要給（例如 E2b）。
+#   EVAL_DATA       評測的資料。沒給就是 repo 的 evidencego_data/test.jsonl（沒有就產生，核 sha256）。
+#   EVAL_BASE_URL   有值而且連得上，就用那個端點、不自己起伺服器（主辦自己用 vLLM 服務的時候）。這條路沒有我們的牆鐘保護。
+#   EVAL_ROWS       列數，預設 300。      EVAL_BUDGET_S  牆鐘，預設 1440 秒。
+#   EVAL_WORKERS / EVAL_BATCH / EVAL_SLOTS  沒給就照啟動時的顯示記憶體算（伺服器把選到的值印出來、寫進 limits.json）。
+#   EVAL_OUT        輸出目錄的根；每一輪開一個唯一的子目錄（run-時間-程序）。沒給照順序試 repo 底下、系統暫存。
+# stdout 的第一行是給評審看的（幾列沒跑完、原因是什麼），接著是 halo 載自哪裡、總結的 JSON；評測自己的輸出都在那一輪
+# 目錄的 run.log。沒跑完的列不算失敗：退出碼是 0。評測自己沒跑完（非 0 退出）才退出 1。
 set -euo pipefail
+START=$(date +%s)
 cd "$(dirname "$0")/.."
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" OPENAI_API_KEY=local
-MODEL="${EVAL_MODEL:-Qwen/Qwen3-4B-Instruct-2507}"
+MODEL="${1:-${EVAL_MODEL:-Qwen/Qwen3-4B-Instruct-2507}}"
+GIVEN_SEED="${2:-${EVAL_SEED:-}}"
 ARM="${EVAL_ARM:-E0}"
 BUDGET_S="${EVAL_BUDGET_S:-1440}"
+ROWS="${EVAL_ROWS:-300}"
 PORT="${EVAL_PORT:-8000}"
+if [ -n "$GIVEN_SEED" ]; then
+  SEED="$GIVEN_SEED"
+  TEMPERATURE_ARGS=()      # eval_e0_e1.sh 的預設是 0.7，檔名 e0-<seed>
+  SEED_ARGS=(--seed "$GIVEN_SEED")
+else
+  SEED=20261209
+  TEMPERATURE_ARGS=(--temperature 0)   # 檔名 e0-t0-<seed>
+  SEED_ARGS=()
+fi
 
-choose_out () {   # 印出選中的目錄跟它的來源；三個都不能寫回傳 1
-  local candidate
+choose_root () {   # 印出選中的目錄跟它的來源；三個都不能寫回傳 1
+  local candidate path reason
   for candidate in "${EVAL_OUT:-}（EVAL_OUT 指定的）" "$PWD/eval-output（repo 底下）" "${TMPDIR:-/tmp}/evidencego-judge（系統暫存）"; do
-    local path="${candidate%（*}"
-    local reason="${candidate#*（}"
+    path="${candidate%（*}"
+    reason="${candidate#*（}"
     reason="${reason%）}"
     [ -n "$path" ] || continue
     if mkdir -p "$path" 2>/dev/null && [ -w "$path" ]; then
@@ -32,33 +51,95 @@ choose_out () {   # 印出選中的目錄跟它的來源；三個都不能寫回
   return 1
 }
 
-CHOSEN="$(choose_out)" || { echo "[judge] 輸出目錄三個都不能寫（EVAL_OUT、repo 底下、系統暫存）" >&2; exit 1; }
-OUT="${CHOSEN%%|*}"
+CHOSEN="$(choose_root)" || { echo "[judge] 輸出目錄三個都不能寫（EVAL_OUT、repo 底下、系統暫存）" >&2; exit 1; }
+RUN="${CHOSEN%%|*}/run-$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "$RUN"
 exec 3>&1                                   # 3 是原本的 stdout：最後要給評審看的從這裡出去
-exec > "$OUT/run.log" 2>&1                 # 其餘的輸出都進 run.log
-echo "[judge] 模型 $MODEL、arm $ARM、輸出目錄 $OUT（${CHOSEN#*|}）、牆鐘 $BUDGET_S 秒"
+exec > "$RUN/run.log" 2>&1                 # 其餘的輸出都進 run.log
+MODE="溫度 0"
+[ -z "$GIVEN_SEED" ] || MODE="溫度 0.7、seed $GIVEN_SEED"
+echo "[judge] 模型 $MODEL、arm $ARM、$MODE、$ROWS 列、輸出目錄 $RUN（${CHOSEN#*|}）、牆鐘 $BUDGET_S 秒（從指令啟動算）"
+HALO_WHERE="$(python -c "import halo; print(halo.__file__)")"
+echo "[judge] halo 載自 $HALO_WHERE"
+HALO_WHERE="$HALO_WHERE" python - <<'PY'
+import hashlib, os, pathlib
 
-python -m evidencego.serve_transformers "$MODEL" --name "$MODEL" --port "$PORT" \
-  --batch "${EVAL_BATCH:-32}" --slots 2 --wait-ms 1500 --stop-after "$BUDGET_S" > "$OUT/server.log" 2>&1 &
-SERVER=$!
-trap 'kill "$SERVER" 2>/dev/null || true' EXIT
+package = pathlib.Path(os.environ["HALO_WHERE"]).resolve().parent  # …/halo/__init__.py 的上一層是 halo/
+for name in ("environments/rollouts/eval_runner.py", "environments/rollouts/episode_loop.py", "entrypoints/eval_contract.py"):
+    digest = hashlib.sha256((package / name).read_bytes()).hexdigest()
+    print(f"[judge] {digest}  halo/{name}")
+PY
+
+SERVER=""
+cleanup () { [ -z "$SERVER" ] || kill "$SERVER" 2>/dev/null || true; }
+trap cleanup EXIT
+DATA_ARGS=()
+[ -z "${EVAL_DATA:-}" ] || DATA_ARGS=(--dataset "$EVAL_DATA")
+
+if [ -n "${EVAL_BASE_URL:-}" ]; then
+  BASE="${EVAL_BASE_URL%/}"
+  WORKERS="${EVAL_WORKERS:-32}"
+  echo "[judge] 用 $BASE，不自己起伺服器（沒有我們的牆鐘保護，也沒有下種子）"
+else
+  LEFT=$((BUDGET_S - ($(date +%s) - START)))
+  [ "$LEFT" -gt 60 ] || { echo "[judge] 啟動以前就用掉太多時間，只剩 $LEFT 秒" >&3; exit 1; }
+  BATCH_ARGS=()
+  [ -z "${EVAL_BATCH:-}" ] || BATCH_ARGS=(--batch "$EVAL_BATCH")
+  python -m evidencego.serve_transformers "$MODEL" --name "$MODEL" --port "$PORT" \
+    --slots "${EVAL_SLOTS:-2}" --wait-ms 1500 --stop-after "$LEFT" --limits-file "$RUN/limits.json" \
+    "${SEED_ARGS[@]+"${SEED_ARGS[@]}"}" "${BATCH_ARGS[@]+"${BATCH_ARGS[@]}"}" > "$RUN/server.log" 2>&1 &
+  SERVER=$!
+  BASE="http://127.0.0.1:$PORT"
+  python - "$BASE" "$MODEL" "$RUN/limits.json" "$LEFT" <<'PY'
+import json, sys, time, urllib.request
+
+base, model, limits, budget = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+started = time.monotonic()
+while time.monotonic() - started < budget:
+    try:
+        ids = [item["id"] for item in json.loads(urllib.request.urlopen(base + "/v1/models", timeout=5).read().decode("utf-8"))["data"]]
+        if model not in ids:
+            raise SystemExit(f"伺服器不認得模型 {model!r}，它有：{ids}")
+        print(f"[judge] 伺服器就緒，等了 {time.monotonic() - started:.0f} 秒", flush=True)
+        break
+    except SystemExit:
+        raise
+    except OSError:
+        time.sleep(3)
+else:
+    raise SystemExit(f"伺服器 {budget} 秒內沒有就緒")
+try:
+    print("[judge] 伺服器的上限：" + open(limits, encoding="utf-8").read().strip(), flush=True)
+except OSError:
+    print("[judge] 伺服器沒有寫 limits.json", flush=True)
+PY
+  WORKERS="${EVAL_WORKERS:-$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['rows_total'])" "$RUN/limits.json" 2>/dev/null || echo 32)}"
+fi
 
 ARM_ARGS=()
 [ "$ARM" = E0 ] || ARM_ARGS=(--arm "$ARM")
 PREFIX=e0
 [ "$ARM" = E0 ] || PREFIX="e${ARM:1:1}"
 STATUS=0
-bash evidencego/eval_e0_e1.sh --model "$MODEL" "${ARM_ARGS[@]+"${ARM_ARGS[@]}"}" --only base --seeds 20261209 \
-  --temperature 0 --max-tokens 2048 --max-workers "${EVAL_WORKERS:-64}" --num-examples "${EVAL_ROWS:-300}" \
-  --vllm "http://127.0.0.1:$PORT" --out "$OUT" || STATUS=$?
+timeout "$((BUDGET_S - ($(date +%s) - START) + 120))" bash evidencego/eval_e0_e1.sh --model "$MODEL" "${ARM_ARGS[@]+"${ARM_ARGS[@]}"}" \
+  --only base --seeds "$SEED" "${TEMPERATURE_ARGS[@]+"${TEMPERATURE_ARGS[@]}"}" --max-tokens 2048 --max-workers "$WORKERS" \
+  --num-examples "$ROWS" --vllm "$BASE" --out "$RUN" "${DATA_ARGS[@]+"${DATA_ARGS[@]}"}" || STATUS=$?
+SEED_NOTE="$(grep -m1 '沒有 --seed' "$RUN/run.log" || true)"
+[ -z "$SEED_NOTE" ] && SEED_NOTE="評測吃得到 --seed（eval_e0_e1.sh 沒有報說沒有）"
 
 if [ "$STATUS" != 0 ]; then
   echo "[judge] 評測自己沒有跑完（退出碼 $STATUS），run.log 的最後 30 行：" >&3
-  tail -n 30 "$OUT/run.log" >&3
+  tail -n 30 "$RUN/run.log" >&3
   exit 1
 fi
 
-STEM="$OUT/$PREFIX-t0-20261209"
-python -m evidencego.judge_summary "$STEM.jsonl" --budget-s "$BUDGET_S" > "$OUT/summary.txt"
-{ head -n 1 "$OUT/summary.txt"; tail -n +2 "$OUT/summary.txt"; echo "[judge] 評測自己的輸出跟伺服器的 log 在 $OUT（run.log、server.log）"; } >&3
+STEM="$RUN/$PREFIX-t0-$SEED"
+[ -z "$GIVEN_SEED" ] || STEM="$RUN/$PREFIX-$SEED"
+python -m evidencego.judge_summary "$STEM.jsonl" --budget-s "$BUDGET_S" --expect-rows "$ROWS" > "$RUN/summary.txt"
+{
+  head -n 1 "$RUN/summary.txt"
+  tail -n +2 "$RUN/summary.txt"
+  echo "[judge] halo 載自 $HALO_WHERE；$SEED_NOTE"
+  echo "[judge] 評測自己的輸出跟伺服器的 log 在 $RUN（run.log、server.log）"
+} >&3
 exit 0

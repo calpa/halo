@@ -262,6 +262,16 @@ C16 那一步掉分的方式是話變長：回合從 5.65 變 10.63、撞到 12 
 
 **花費。** 這條線到 12-10 01:00 大約 74 到 76 美元（上限 80）；我一路報的 79 是上界，被取消的 server job 在平台的列表裡記 0 秒、我自己估算得比實際長。
 
+### 評審環境的檢查（評審的映像檔沒有 vLLM）
+
+- 盤點（cpu-basic，job `6b19a9f7…3cc3`）：`hopper-1.3.0` 沒有 vLLM、沒有 sglang；torch 2.11.0+cu130、transformers 5.24.1、flash_attn 2.8.3 跟 3.0.0、openai 1.109.1、Jinja2、huggingface_hub 1.33.0、2 個 CPU。
+- 伺服器 `evidencego/serve_transformers.py`：啟動的時候看顯示記憶體的總量決定最多幾列同時在生（一列留 8192 個 token 的 KV、KV 最多用到 55%：80 GB 的卡 39 列、H200 69 列），分成幾批輪流、每批分段生；取樣參數照請求帶的（沒帶不傳）、溫度 0 是貪心；工具呼叫照 vLLM 0.32 的 Hermes（`vllm/tool_parsers/hermes_tool_parser.py` 的 `extract_tool_calls`）逐行照做；`begin()` 跟 `advance()` 的例外只回 500 給那一批，worker 死掉 `/health` 回 503；`--stop-after` 從啟動算，到期以後還在生的、還在排隊的一律回 400（`type` 是 `wall_clock`）。
+- 指令 `bash evidencego/eval_in_hopper.sh [模型] [seed]`：沒給 seed 是溫度 0 的 300 列，有給是主表的協定（0.7）；牆鐘 1440 秒扣掉啟動前用掉的；輸出目錄每一輪一個唯一的子目錄（EVAL_OUT、repo 底下、系統暫存，照順序試）；stdout 第一行是幾列沒跑完（`judge_summary.py`：沒跑完的、沒有紀錄的都算 0，超過 30 列標 incomplete）。`EVAL_BASE_URL` 有值就用那個端點、不自己起伺服器。
+- 量到的（H200、E2b 併好的權重）：`judge-check-e2b`（`6b19ab4e…c4e2`）載入 40 秒、下載 8 秒、5 局 60 秒、40 列 211 秒（16 個 worker）；`judge-check-e2b-2`（`6b19af48…cf1c`，一批 32 列、兩批輪流、64 個 worker）載入 42 秒、下載 10 秒、5 局 64 秒、80 列 161 秒；記憶體的尖峰 KV 19.3 GB、torch 配置 32.2 GB、保留 51.3 GB。
+- 10 列逐回合比（`compare_servers.py`，同一批留出集的前 10 列、溫度 0）：5 列一樣、5 列分岔；逐列的獎勵跟成功 9 比 10 一樣。剖析器跟 Hermes 的差分探針（優香的）2 萬個情況 0 個不同。
+- HF Jobs 有 80 GB 的 flavor：`a100-large`（1 張 A100 80 GB，一小時 2.5 美元，常常排不到）、`l40sx1`（48 GB）、`rtx-pro-6000`（96 GB）。
+- 還沒跑：排練那支（牆鐘 75 秒的短測、10 列比、留出集乘 2 的 300 列計時），等 luna 跟 miku 看過最後的 sha。
+
 ## 第四包：環境回饋 GRPO 的 smoke
 
 兩個 job、各一張 H200、同一個 network group（`evidencego-grpo`，server 的別名 `vllm`）。server `--timeout 30m`、trainer `--timeout 20m`。

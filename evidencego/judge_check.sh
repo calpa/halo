@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# 評審環境的檢查：在 hopper-1.3.0 的映像檔裡（沒有 vLLM）用 serve_transformers.py 載併好的權重。
-#   1. 模型載入到可以接請求要多久（T_READY）
-#   2. 從 Hub 下載 8 GB 的原始模型要多久（T_DOWNLOAD；評審拉 E2b 的時候是同一個量）
-#   3. 5 局跑完要多久（T_5EP）
-#   4. 挑留出集最前面的 10 列、溫度 0，跟 vLLM 同一批列的軌跡逐回合比（工具呼叫的文字、內文、回合數）
-#   5. 80 列、64 個 worker、溫度 0 要多久（T_80），用來估測試集 300 列的時間
-#
-# 記憶體：一批 32 列、兩批輪流，每一列最長是提示加 2048 個 token；64 列乘 7000 個 token 的 KV 大約 64 GB，80 GB 的卡放得下。
-# 1 到 3 加起來要留在 15 分鐘以內（評審的 eval_command 有 30 分鐘，評審的 node 不會比這裡快）。
+# 評審環境的排練：在 hopper-1.3.0 的映像檔裡（沒有 vLLM），三次都用真的 eval_command（evidencego/eval_in_hopper.sh）。
+#   1. 牆鐘的短測：75 秒的牆鐘、留出集 150 列。確認退出碼 0、stdout 第一行寫明幾列沒跑完、原因是牆鐘。
+#   2. 留出集最前面的 10 列、溫度 0，跟 vLLM 同一批列的軌跡逐回合比（工具呼叫、內文、回合數，跟整局的結果）。
+#   3. 計時：留出集跑兩遍湊 300 列（第二份的 id 加後綴，只為計時），溫度 0；事先登記的目標是 H200 上 12 分鐘以內。
+#      第一份的 150 列同時拿來跟 vLLM 的參考比：成功與否逐列相同的占幾成、整體成功率差多少。
+# 留出集重新產生以後要核 sha256（跟參考軌跡同一批列才算數）。halo 載自哪裡、三個關鍵檔的 sha256 印在每一輪的 run.log。
 #
 #   hf jobs run --flavor h200 … -v hf://datasets/calpaliu/evidencego-halo-src:/src:ro \
 #     -v hf://buckets/calpaliu/halo-runs:/outputs:ro public.ecr.aws/whitecircle/halo:hopper-1.3.0 \
@@ -15,74 +12,96 @@
 set -uo pipefail
 cd /workspace
 export PYTHONPATH=/workspace OPENAI_API_KEY=local
-MODEL="${1:-/outputs/itsuki-e3/e2b-qwen3-4b-merged-20261209}"
-# vLLM 對同一批留出集列、溫度 0 的軌跡（evidencego/eval_e0_e1.sh 的輸出），第 4 步拿來比
-REFERENCE="${REFERENCE:-/outputs/itsuki-e3/e3-start-cap2048/e2-t0-20261209.jsonl}"
+export EVAL_MODEL="${EVAL_MODEL:-Qwen/Qwen3-4B-Instruct-2507}" EVAL_ARM="${EVAL_ARM:-E0}" EVAL_OUT="${EVAL_OUT:-/tmp/judge-runs}"
+# vLLM 對同一批留出集列、溫度 0 的軌跡（evidencego/eval_e0_e1.sh 的輸出）
+REFERENCE="${REFERENCE:-/outputs/itsuki-e3/e3-start-cap2048/e0-t0-20261209.jsonl}"
+VAL_SHA="${VAL_SHA:-a5648721fdff0ba2}"
 
-( T0=$(date +%s)
-  python -c "from huggingface_hub import snapshot_download; print(snapshot_download('Qwen/Qwen3-4B-Instruct-2507'))" > /tmp/dl.log 2>&1
-  echo "T_DOWNLOAD=$(( $(date +%s) - T0 ))" >> /tmp/dl.log ) &
-DL=$!
-
-python -m evidencego.serve_transformers "$MODEL" --name e2b --port 8000 \
-  --batch "${BATCH:-32}" --wait-ms "${WAIT_MS:-1500}" --slots "${SLOTS:-2}" --chunk "${CHUNK:-32}" > /tmp/serve.log 2>&1 &
-SP=$!
-python - <<'PY'
-import time
-import urllib.request
-
-started = time.monotonic()
-while time.monotonic() - started < 600:
-    try:
-        urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=3).read()
-        print(f"T_READY={time.monotonic() - started:.0f}", flush=True)
-        break
-    except OSError:
-        time.sleep(2)
-else:
-    raise SystemExit("server 600 秒內沒有就緒")
-PY
-
+T0=$(date +%s)
 python -m evidencego.generate --families all --n 3000 --seed 20261210 --split train --out evidencego_data/train.jsonl --no-manifest > /dev/null 2>&1
 python -m evidencego.make_val_split --train evidencego_data/train.jsonl --out evidencego_data/val.jsonl --check-halo --allow-other-digest > /dev/null 2>&1
+ACTUAL="$(python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest()[:16])" evidencego_data/val.jsonl)"
+if [ "$ACTUAL" != "$VAL_SHA" ]; then
+  echo "留出集的 sha256 是 $ACTUAL，不是參考軌跡那一批（$VAL_SHA）：不跑" >&2
+  exit 1
+fi
+echo "留出集 evidencego_data/val.jsonl 的 sha256 $ACTUAL，跟參考軌跡同一批；產生資料用了 $(( $(date +%s) - T0 )) 秒"
+# 計時用的 300 列：同一批 150 列跑兩遍，第二份的 id 加後綴
+python - <<'PY'
+import json
 
-evaluate () {   # evaluate <列數> <worker 數> <溫度> <標籤> <最長秒數>
-  local T0; T0=$(date +%s)
-  timeout "$5" python scripts/environments/inference/eval_evidencego.py \
-    --env_type evidencego --dataset evidencego_data/val.jsonl --split test \
-    --context_fields family --group_by family --success_threshold 2.0 \
-    --base_url http://127.0.0.1:8000/v1 --model e2b \
-    --num_examples "$1" --max_workers "$2" --temperature "$3" --max_tokens 2048 \
-    --env_kwargs '{"prompt_variant": "base"}' \
-    --save_trajectories "/tmp/$4.jsonl" --output_path "/tmp/$4.json" 2>&1 | grep -E 'overall:|trajectory:|Error|error' | head -4
-  echo "T_$4=$(( $(date +%s) - T0 ))（含評測自己啟動；timeout $5）"
+rows = [json.loads(line) for line in open("evidencego_data/val.jsonl", encoding="utf-8")]
+with open("evidencego_data/val-x2.jsonl", "w", encoding="utf-8") as out:
+    for row in rows + [{**row, "id": row["id"] + "-again"} for row in rows]:
+        out.write(json.dumps(row, ensure_ascii=False) + "\n")
+print(f"val-x2.jsonl：{len(rows)} 列乘 2")
+PY
+
+run_command () {   # run_command <標籤> <eval_in_hopper.sh 的環境…>
+  local label="$1"; shift
+  local started; started=$(date +%s)
+  local status=0
+  env "$@" bash evidencego/eval_in_hopper.sh > "/tmp/$label-stdout.txt" 2> "/tmp/$label-stderr.txt" || status=$?
+  echo "=== $label：退出碼 $status，用了 $(( $(date +%s) - started )) 秒（含模型載入）==="
+  echo "stdout（第一行是給評審看的）："
+  cut -c1-420 "/tmp/$label-stdout.txt" | head -n 6
+  if [ -s "/tmp/$label-stderr.txt" ]; then
+    echo "stderr 的最後 3 行："
+    tail -n 3 "/tmp/$label-stderr.txt" | cut -c1-300
+  fi
+  local log; log="$(ls -td "$EVAL_OUT"/run-* | head -n 1)/run.log"
+  grep -E '^\[judge\]|overall:|^ +[a-z_]+: n=|trajectory:|沒有 --seed' "$log" | cut -c1-330 | tail -n 24
+  grep '記憶體' "$(dirname "$log")/server.log" 2>/dev/null | tail -n 1
+  return $status
 }
 
-evaluate 5 5 0.7 5EP 300
-evaluate 10 10 0 T10 300
-echo "--- 跟 vLLM 逐回合比（溫度 0；兩邊每一回合的文字都印在下面，留檔）---"
-if [ -f "$REFERENCE" ]; then
-  python -m evidencego.compare_servers "$REFERENCE" /tmp/T10.jsonl --limit 10 --dump > /tmp/T10-compare.txt 2>&1
-  cat /tmp/T10-compare.txt
-else
-  echo "沒有 vLLM 的參考檔：$REFERENCE"
-fi
-evaluate "${ROWS:-80}" 64 0 T80 240
+echo "##### 1. 牆鐘的短測（75 秒、留出集 150 列）#####"
+run_command wall EVAL_BUDGET_S=75 EVAL_ROWS=150 EVAL_DATA="$PWD/evidencego_data/val.jsonl" || echo "JUDGE-WALLCLOCK-FAILED"
 
-kill "$SP" 2>/dev/null
-wait "$DL" 2>/dev/null
-tail -n 2 /tmp/dl.log
-python - <<'PY'
-import re
+echo "##### 2. 10 列逐回合比（溫度 0）#####"
+run_command ten EVAL_BUDGET_S=600 EVAL_ROWS=10 EVAL_DATA="$PWD/evidencego_data/val.jsonl" EVAL_WORKERS=10 || echo "JUDGE-TEN-FAILED"
+RUN10="$(ls -td "$EVAL_OUT"/run-* | head -n 1)"
+python -m evidencego.compare_servers "$REFERENCE" "$RUN10/e0-t0-20261209.jsonl" --limit 10 \
+  --json /tmp/T10-compare.json --dump-first /tmp/T10-vllm.txt --dump-second /tmp/T10-transformers.txt > /tmp/T10-compare.txt 2>&1
+COMPARE_RC=$?
+cut -c1-220 /tmp/T10-compare.txt
+[ "$COMPARE_RC" = 0 ] || echo "JUDGE-COMPARE-FAILED（退出碼 $COMPARE_RC）"
 
-log = open("/tmp/serve.log", encoding="utf-8").read()
-spans = [float(x) for x in re.findall(r"一批 \d+ 個，這一段 ([0-9.]+) 秒", log)]
-sizes = [int(x) for x in re.findall(r"一批 (\d+) 個", log)]
-print(f"server：{len(spans)} 段，生共 {sum(spans):.0f} 秒，平均一段 {sum(spans) / max(len(spans), 1):.2f} 秒；一批平均 {sum(sizes) / max(len(sizes), 1):.1f} 個")
+echo "##### 3. 計時：300 列（留出集乘 2）、溫度 0 #####"
+run_command timed EVAL_BUDGET_S=1440 EVAL_ROWS=300 EVAL_DATA="$PWD/evidencego_data/val-x2.jsonl" || echo "JUDGE-TIMED-FAILED"
+RUN300="$(ls -td "$EVAL_OUT"/run-* | head -n 1)"
+python - "$REFERENCE" "$RUN300/e0-t0-20261209.jsonl" <<'PY'
+import json, sys
+from pathlib import Path
+
+sys.path.insert(0, "/workspace")
+from evidencego import compare_servers
+
+first, second = compare_servers.load(Path(sys.argv[1])), compare_servers.load(Path(sys.argv[2]))
+ids = compare_servers.ordered_ids(first, 150)
+rows = [compare_servers.compare(first[key], second[key]) for key in ids if key in second]
+rate = lambda side: sum(1 for row in rows if row[side]["success"]) / len(rows)
+same_success = sum(1 for row in rows if row["first"]["success"] == row["second"]["success"])
+print(json.dumps({
+    "rows": len(rows),
+    "success_same_share": round(same_success / len(rows), 4),
+    "success_vllm": round(rate("first"), 4),
+    "success_transformers": round(rate("second"), 4),
+    "success_diff": round(rate("second") - rate("first"), 4),
+    "mean_reward_vllm": round(sum(row["first"]["reward"] for row in rows) / len(rows), 4),
+    "mean_reward_transformers": round(sum(row["second"]["reward"] for row in rows) / len(rows), 4),
+    "turns_same": sum(1 for row in rows if row["turns_same"]),
+    "preregistered": "成功與否逐列相同的占九成以上、整體成功率差在 0.03 以內",
+    "passes": same_success / len(rows) >= 0.9 and abs(rate("second") - rate("first")) <= 0.03,
+}, ensure_ascii=False))
 PY
-echo "--- 記憶體（每一段結束印一次，最後兩行是尖峰）---"
-grep '記憶體' /tmp/serve.log | tail -n 2
-echo "--- transformers 這一邊的 10 列軌跡（gzip 再 base64；vLLM 那一邊是 $REFERENCE）---"
-gzip -9c /tmp/T10.jsonl | base64 -w0
+echo "halo 在映像檔裡的位置跟三個檔的 sha256："
+grep -E 'halo 載自|^\[judge\] [0-9a-f]{64}' "$RUN300/run.log" | cut -c1-200
+echo "--- 10 列逐回合比的 JSON ---"
+tr -d '\n' < /tmp/T10-compare.json | cut -c1-12000
 echo
+echo "--- vLLM 那一邊每一回合的文字（$REFERENCE）---"
+cat /tmp/T10-vllm.txt 2>/dev/null
+echo "--- transformers 這一邊每一回合的文字 ---"
+cat /tmp/T10-transformers.txt 2>/dev/null
 echo "JUDGE-CHECK-DONE"
