@@ -158,6 +158,7 @@ def test_holdout_stats_separate_the_token_limit_from_running_out_of_steps() -> N
     assert summary["format_ok"] == 0.5
     assert summary["finished"] == 0.5
     assert summary["generation_errors"] == 1
+    assert summary["turns"] is None  # 這些假資料沒有回合數
 
 
 def test_train_stats_read_the_overall_keys_not_the_per_template_ones() -> None:

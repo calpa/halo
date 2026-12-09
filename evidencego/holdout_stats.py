@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""留出集驗證的幾個數：平均獎勵、success@1、撞 token 上限、步數用完還沒 finish、有 finish、格式正確。
+"""留出集驗證的幾個數：平均獎勵、success@1、撞 token 上限、步數用完還沒 finish、有 finish、格式正確、
+平均回合數、產生的 token 數、工具呼叫次數。
 
     python -m evidencego.holdout_stats RUN/val-after-step1.jsonl
 
@@ -35,7 +36,16 @@ def summarize(rows: list[dict]) -> dict:
         "task_mean": round(
             sum(float(((e.get("info") or {}).get("evidencego") or {}).get("task") or 0) for e in episodes) / count, 4
         ),
+        # 回合數、產生的 token 數、工具呼叫次數：訓練讓模型話變長、回合變多的時候，這三個會往上漂
+        "turns": mean_of(episodes, lambda e: (e.get("stats") or {}).get("generations")),
+        "completion_tokens": mean_of(episodes, lambda e: (e.get("stats") or {}).get("completion_tokens")),
+        "tool_calls": mean_of(episodes, lambda e: (e.get("stats") or {}).get("tool_calls")),
     }
+
+
+def mean_of(episodes: list[dict], pick) -> float | None:
+    values = [float(pick(e)) for e in episodes if pick(e) is not None]
+    return round(sum(values) / len(values), 2) if values else None
 
 
 def main() -> None:
