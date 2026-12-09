@@ -1558,10 +1558,11 @@ def generate(split: str, n: int, seed: int, families: list[str] | tuple[str, ...
     return rows
 
 
+# 比賽規則：manifest 的 eval_command 要呼叫我們的 wrapper（它先註冊 evidencego，再呼叫官方的 eval_env.py），輸出寫在 repo 以外
 EVAL_COMMAND = (
-    "python scripts/environments/inference/eval_env.py --env_type evidencego --dataset {dataset} --split test "
+    "python scripts/environments/inference/eval_evidencego.py --env_type evidencego --dataset {dataset} --split test "
     "--context_fields family --group_by family --success_threshold 2.0 --base_url http://localhost:8000/v1 --model <模型名稱> "
-    "--num_examples {n} --save_trajectories out.jsonl"
+    "--num_examples {n} --save_trajectories /tmp/evidencego-eval.jsonl"
 )
 
 

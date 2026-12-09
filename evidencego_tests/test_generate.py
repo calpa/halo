@@ -108,8 +108,10 @@ def test_committed_data_is_what_the_generator_makes(train_rows, test_rows, manif
         assert (entry["seed"], entry["n"], entry["families"]) == (seed, len(rows), families)
         assert set(entry["templates"]) == set(SPLIT_TEMPLATES[split])
     assert (
-        "eval_env.py --env_type evidencego" in manifest["eval_command"]
+        "inference/eval_evidencego.py --env_type evidencego" in manifest["eval_command"]
+        and "inference/eval_env.py" not in manifest["eval_command"]
         and "--num_examples 300" in manifest["eval_command"]
+        and "--save_trajectories /tmp/" in manifest["eval_command"]
     )
 
 

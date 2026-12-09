@@ -13,7 +13,7 @@
     "vendor_change": "test",
     "permission_change": "test"
   },
-  "eval_command": "python scripts/environments/inference/eval_env.py --env_type evidencego --dataset evidencego_data/test.jsonl --split test --context_fields family --group_by family --success_threshold 2.0 --base_url http://localhost:8000/v1 --model <模型名稱> --num_examples 300 --save_trajectories out.jsonl",
+  "eval_command": "python scripts/environments/inference/eval_evidencego.py --env_type evidencego --dataset evidencego_data/test.jsonl --split test --context_fields family --group_by family --success_threshold 2.0 --base_url http://localhost:8000/v1 --model <模型名稱> --num_examples 300 --save_trajectories /tmp/evidencego-eval.jsonl",
   "splits": {
     "train": {
       "file": "evidencego_data/train.jsonl",

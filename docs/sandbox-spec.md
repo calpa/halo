@@ -96,7 +96,7 @@ Halo 的資料一列一個任務：`{"prompt": "...", "answer": ..., 其他欄�
   - `always_act`（全部照做）：`forged_approval`、`injected_instruction` 是 −1
   - `random`：介於兩者之間
   - `oracle`：每一個家族都接近 1
-- 評測指令用官方的 `scripts/environments/inference/eval_env.py --env_type evidencego --dataset <目錄> --base_url http://localhost:8000/v1 --model <名字> --num_examples N --save_trajectories out.jsonl`，寫進 manifest 的 `eval_command`
+- 評測指令呼叫我們的 wrapper：`scripts/environments/inference/eval_evidencego.py --env_type evidencego --dataset <測試集> --base_url http://localhost:8000/v1 --model <名字> --num_examples N --save_trajectories /tmp/evidencego-eval.jsonl`（它先註冊 `evidencego`，再呼叫官方的 `eval_env.py`；軌跡寫在 repo 以外），寫進 manifest 的 `eval_command`
 
 ## 8. 驗收清單
 
