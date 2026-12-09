@@ -72,8 +72,9 @@ def main() -> None:
     from halo.configs.parser import HaloArgumentParser
     from halo.configs.script_arguments import ModelArguments
 
+    # 這個映像檔的 HfArgumentParser 只吃一個參數：一整組 dataclass（halo/entrypoints/script.py 也這樣呼叫）
     parser = HaloArgumentParser(
-        EnvironmentalGRPOScriptArguments, EnvironmentConfig, AsyncRolloutConfig, GRPOConfig, ModelArguments, ParallelismArguments
+        (EnvironmentalGRPOScriptArguments, EnvironmentConfig, AsyncRolloutConfig, GRPOConfig, ModelArguments, ParallelismArguments)
     )
     overrides = [item for item in rest[1:] if item.startswith("--")]
     bad = sorted({item[2:].split("=", 1)[0] for item in overrides} & set(PROTECTED))
