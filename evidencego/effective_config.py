@@ -46,10 +46,24 @@ SHOW = (
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("argv", nargs="+", help="yaml 接著 --key=value 的覆蓋，跟送給 torchrun 的一模一樣")
-    ap.add_argument("--print", dest="only", action="append", help="只印這幾個鍵（可以給很多次）")
-    args = ap.parse_args()
+    # 不用 argparse：位置參數裡會有 --key=value 的覆蓋，argparse 會把它們當成自己的選項。
+    argv = sys.argv[1:]
+    only: list[str] = []
+    rest: list[str] = []
+    index = 0
+    while index < len(argv):
+        item = argv[index]
+        if item == "--print" and index + 1 < len(argv):
+            only.append(argv[index + 1])
+            index += 2
+        elif item.startswith("--print="):
+            only.append(item.split("=", 1)[1])
+            index += 1
+        else:
+            rest.append(item)
+            index += 1
+    if not rest:
+        raise SystemExit("用法：python -m evidencego.effective_config <yaml> [--key=value …] [--print key …]")
     from halo.configs.parser import HaloArgumentParser
     from halo.configs.grpo import GRPOConfig
     from halo.configs.grpo_environmental import AsyncRolloutConfig
@@ -59,12 +73,12 @@ def main() -> None:
     parser = HaloArgumentParser(
         EnvironmentalGRPOScriptArguments, EnvironmentConfig, AsyncRolloutConfig, GRPOConfig, ModelArguments, ParallelismArguments
     )
-    overrides = [item for item in args.argv[1:] if item.startswith("--")]
+    overrides = [item for item in rest[1:] if item.startswith("--")]
     bad = sorted({item[2:].split("=", 1)[0] for item in overrides} & set(PROTECTED))
     if bad:
         raise SystemExit(f"[config] 這些鍵不能從 CLI 覆蓋：{bad}（資料、模型、輸出目錄、接棒的 checkpoint 都由腳本統一給）")
-    values = parser.load_values(args.argv)
-    keys = args.only or SHOW
+    values = parser.load_values(rest)
+    keys = only or SHOW
     print("[config] " + json.dumps({key: values.get(key) for key in keys}, ensure_ascii=False, default=str), flush=True)
 
 
