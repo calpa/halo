@@ -185,7 +185,7 @@ miku 後來定的是 1024（E2b 那 16 局最長的一輪是 153 個 token），
 - 接棒只接受明確的 `--resume-from /…/checkpoint-N` 加 `--expect-step N`：先核對 `trainer_state.json` 的 `global_step` 等於 N、小於這一棒的終點，模型權重在。
 - 最後一步的權重：Halo 在每一步的第一個 microbatch 才同步，`train()` 的清理只關通訊器，所以訓練完直接對同一台 server 評測會評到上一步的權重。`scripts/training/grpo/environmental_evidencego.py` 在清理以前、訓練正常結束而且 `global_step` 等於終點的時候，在每一個 rank 強制同步最後一步，並寫一個標記檔。
 - 訓練以後核對終點：`checkpoint-N` 完整（`global_step` 是 N、模型權重在）、標記檔說推送成功而且步數是 N；有一件不對就不跑外部評測。評測輸出的檔名帶步數（`val-after-stepN`），`protocol` 裡的 arm 是 `E3-stepN`。
-- 等 server：看時鐘，預設最多 10 分鐘（冷起實測 105 到 155 秒）；401、403、404 立刻停；失敗訊息只印 host 跟 port。
+- 等 server：看時鐘，預設最多 7 分鐘（冷起實測 90 到 155 秒；server 的容器自己死掉的時候連線會一直被拒，等太久只是白燒訓練那張卡）；401、403、404 立刻停；失敗訊息只印 host 跟 port。
 - 留出集的驗證：`base` 提示、溫度 0、上限要明寫（`EVAL_MAX_TOKENS`）、`--max_workers 16`、請求的逾時 600 秒。
 
 **花費。** 這條線的上限是 80 美元（站長 2026-12-09 22:53 從 60 改的；全隊的停損線 120 不變）。到 75 先回報一次。站長的帳單頁比我們自己加的多約一成（被取消跟起不來的 job 照算錢），估計要抓保守一點。

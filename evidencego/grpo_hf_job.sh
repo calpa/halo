@@ -109,9 +109,9 @@ fi
 [ -z "$RESUME_FROM" ] || python -m evidencego.relay_contract --resume-from "$RESUME_FROM" --expect-step "$EXPECT_STEP" --end-step "$END_STEP"
 echo "[grpo] config=$CONFIG nproc=$NPROC server=$HOSTPORT 起點=yaml 的 model_name_or_path${RESUME_FROM:+（從 $RESUME_FROM 的 checkpoint 載 policy）} 請求的模型名=$EXPECT_MODEL"
 
-# 等 vLLM server 起來（實測 105 到 155 秒）：看時鐘，預設最多等 10 分鐘（SERVER_WAIT_S 可改）。
+# 等 vLLM server 起來（實測 105 到 155 秒）：看時鐘，預設最多等 7 分鐘（SERVER_WAIT_S 可改）。
 # server 不認得請求的模型名就停；401、403、404 是不會自己好的錯誤，也立刻停。
-VLLM="$VLLM" EXPECT_MODEL="$EXPECT_MODEL" SERVER_WAIT_S="${SERVER_WAIT_S:-600}" python - <<'PY'
+VLLM="$VLLM" EXPECT_MODEL="$EXPECT_MODEL" SERVER_WAIT_S="${SERVER_WAIT_S:-420}" python - <<'PY'
 import json
 import os
 import time

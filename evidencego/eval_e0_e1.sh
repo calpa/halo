@@ -104,9 +104,9 @@ print(f"[eval] 測試集 {path}，sha256 {digest[:16]}")
 PY
 fi
 
-# 等 vLLM server 起來（下載 8 GB 的權重再載入，實測 105 到 155 秒）：看時鐘，預設最多等 15 分鐘（SERVER_WAIT_S 可改）。
+# 等 vLLM server 起來（下載 8 GB 的權重再載入，實測 105 到 155 秒）：看時鐘，預設最多等 7 分鐘（SERVER_WAIT_S 可改）。
 # server 不認得請求的模型名就停；401、403、404 是不會自己好的錯誤，也立刻停，不要白等。
-VLLM="$VLLM" MODEL="$MODEL" SERVER_WAIT_S="${SERVER_WAIT_S:-900}" python - <<'PY'
+VLLM="$VLLM" MODEL="$MODEL" SERVER_WAIT_S="${SERVER_WAIT_S:-420}" python - <<'PY'
 import json
 import os
 import time
