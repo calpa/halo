@@ -154,13 +154,13 @@ Adapter 目錄：
 
 ## 沒做的與卡住的
 
-- 沒有對 adapter 跑 EvidenceGo E0/E1 或 vLLM 評測；這份報告只有訓練過程、trainer eval loss 跟 artifact 檢查，不能當作品質結論。
+- WP4 當時沒有對 adapter 跑 EvidenceGo E0/E1；那段只有訓練過程、trainer eval loss 跟 artifact 檢查，不能當作品質結論。E2 第一步補上了 vLLM serving probe，見下面。
 - 沒有公開 checkpoint、dataset 或 bucket。
 - 沒有填 `competition/submission.yaml` 或 `competition/SUBMISSION.md`；這些是 final submission 的內容，不在本 WP 允許範圍。
 - 沒有在乾淨 checkout 實際重跑最後草擬的 manifest command；它只是按目前分支與公開 Halo 映像檔寫出的訓練命令草稿。
 - 目前無卡住項目。
 
-## 交接
+## WP4 交接
 
 - 分支：`devin/wp4-sft`
 - HEAD：本報告 commit 後的 `devin/wp4-sft` tip；精確 SHA 附在 `hc send` 完成回報。
@@ -173,3 +173,68 @@ Adapter 目錄：
 ```bash
 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True bash evidencego/sft_run.sh train --report_to=none
 ```
+
+## E2
+
+E2 第一步的結果：vLLM 可以直接從私有 bucket 讀 LoRA adapter，不需要先把 adapter 併進基底權重。`evidencego-sft` 跟基底模型都能回話，兩邊用 `tool_choice: required` 都回了一個格式正確的 Hermes tool call。
+
+### 服務指令
+
+job 裡實際啟動的 server 指令是：
+
+```bash
+vllm serve Qwen/Qwen3-4B-Instruct-2507 \
+  --host 0.0.0.0 \
+  --port 8000 \
+  --dtype auto \
+  --enable-lora \
+  --max-lora-rank 64 \
+  --lora-modules evidencego-sft=/outputs/devin-sft/e2-qwen3-4b-lora-20261209/checkpoint-128 \
+  --chat-template /outputs/devin-sft/e2-qwen3-4b-lora-20261209/checkpoint-128/chat_template.jinja \
+  --enable-auto-tool-choice \
+  --tool-call-parser hermes
+```
+
+bucket `calpaliu/halo-runs` 以唯讀掛在 `/outputs`。`--max-lora-rank 64` 是必要的，因為 adapter 的 rank 是 64 而 vLLM 預設只到 16。`--chat-template` 指到 adapter 目錄裡訓練時保存的 `chat_template.jinja`；Halo 的文件說 vLLM 不會自己讀 adapter 目錄的 chat template。
+
+### Job 秒數與花費
+
+| job | id | flavor / timeout | 排程秒數 | 執行秒數 | 花費美元 | 結果 |
+|---|---|---|---:|---:|---:|---|
+| `devin-e2-vllm-lora-probe` | `6b18e4ea126924c4c8523b9c` | h200 / 20m | 12 | 3 | 0.00417 | error 127 |
+| `devin-e2-vllm-lora-probe-2` | `6b18e52f6c859043115350ad` | h200 / 20m | 7 | 155 | 0.21528 | completed |
+| E2 第一步合計 |  |  |  | 158 | 0.21944 |  |
+
+第一支不是 adapter 的問題：probe client 用了 `python`，但 vLLM 映像檔只有 `python3`，所以 3 秒就結束。改成 `python3` 後第二支跑完。第二支從 job started 到 `Application startup complete` 約 146 秒，隨後 4 個 chat completion 請求在剩下的約 9 秒內完成。
+
+### Probe 結果
+
+`/v1/models` 回兩個 id：
+
+```json
+["Qwen/Qwen3-4B-Instruct-2507", "evidencego-sft"]
+```
+
+四個檢查都過了：
+
+| 檢查 | model | 結果 |
+|---|---|---|
+| plain chat | `Qwen/Qwen3-4B-Instruct-2507` | content 是 `ready`，finish_reason 是 `stop` |
+| plain chat | `evidencego-sft` | content 是 `ready`，finish_reason 是 `stop` |
+| tool call | `Qwen/Qwen3-4B-Instruct-2507` | 1 個 `record_verdict` tool call，arguments 是合法 JSON：`{"verdict":"pass","reason":"The task was completed successfully."}` |
+| tool call | `evidencego-sft` | 1 個 `record_verdict` tool call，arguments 是合法 JSON：`{"verdict":"pass","reason":"The answer is correct."}` |
+
+兩個 tool-call response 的 `finish_reason` 都是 `tool_calls`，`content` 是空字串，`tool_calls[0].function.name` 都是 `record_verdict`。vLLM log 也確認：`Loaded new LoRA adapter: name 'evidencego-sft'`。
+
+### 備案與限制
+
+- 沒有做 PEFT merge；直接 LoRA 服務已經成功。Repo 裡有 `scripts/after_training/merge_peft_adapters.py`，第二步如果碰到 vLLM LoRA 的運行問題再用。
+- vLLM log 提醒不同 LoRA tokenizer 的支持已 deprecated，並說預設用基底模型 tokenizer。這次 probe 沒有因此失敗；目前沒有比對 adapter 跟基底 tokenizer 是否逐位相同。
+- 這只是服務與格式 probe，不是 EvidenceGo 300 列評測。正式的 E2 數字要等 `work` 併入 reward version 2 以後再跑。
+
+## 交接
+
+- 分支：`devin/wp4-sft`
+- HEAD：本節 commit 後的 `devin/wp4-sft` tip；精確 SHA 附在 `hc send` 完成回報。
+- E2 的 model 名稱用 `evidencego-sft`。vLLM server 指令要帶 `--enable-lora --max-lora-rank 64 --lora-modules evidencego-sft=/outputs/devin-sft/e2-qwen3-4b-lora-20261209/checkpoint-128 --chat-template /outputs/devin-sft/e2-qwen3-4b-lora-20261209/checkpoint-128/chat_template.jinja`。
+- 第二步等通知再做：先 `git fetch origin work` 並 rebase，再照 `evidencego/eval_e0_e1.sh` 跑 5 列 smoke 與正式 E2；輸出只放 `devin-e2/`。
