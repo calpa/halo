@@ -4,19 +4,34 @@
 重跑的指令（在 repo 的根目錄）：
 
     python -m evidencego.generate --families all --n 3000 --seed 20261207 --out evidencego_data/train.jsonl
-    python -m evidencego.generate --families all --n 300 --seed 20261208 --out evidencego_data/test.jsonl
-    python -m evidencego.evaluate --data evidencego_data/test.jsonl --seed 0 --markdown test.md
+    python -m evidencego.generate --families all --n 300 --seed 20261208 --split test --out /tmp/evidencego-test.jsonl --no-manifest
+    python -m evidencego.evaluate --data /tmp/evidencego-test.jsonl --seed 0 --markdown test.md
     python -m evidencego.evaluate --data evidencego_data/train.jsonl --seed 0 --markdown train.md
 
 - 跑的日期：2026-12-08；機器：Mac mini M1（arm64、8 GB）；Python 3.12.16；`uv run --with pytest pytest -q` 挑的是 CPython 3.13.12
-- 2026-12-09 重跑確認：兩個 split 各 54 列的表格跟下面兩節逐字相同（這一台用 CPython 3.12.12 再跑一次，另一台 arm64 的機器用 3.12.9 跑一次；上一則那一輪是 3.12.16）。測試集重產生 300 列、1,639,086 個位元組，sha256 `817896827b083fd8329f6d3db1a8734e076deca0559d6b0ce67a1e237f105c89`，跟 repo 裡的檔逐位元組相同；訓練集重產生 3000 列、13,824,611 個位元組，sha256 `6a53be5289784bacb875a5ed1686a4b520df64a451ba8bc92a86029f7d7cf4ab`，三個版號同一個值
+- 2026-12-09 重跑確認：兩個 split 各 54 列的表格跟下面兩節逐字相同（這一台用 CPython 3.12.12 再跑一次，另一台 arm64 的機器用 3.12.9 跑一次；上一則那一輪是 3.12.16）。測試集重產生 300 列、1,639,086 個位元組，sha256 `817896827b083fd8329f6d3db1a8734e076deca0559d6b0ce67a1e237f105c89`，跟 Hugging Face dataset `calpaliu/evidencego` revision `ebaa943f5919f6d01e21a7de1c12df835133f686` 的 `test.jsonl` 逐位元組相同；訓練集重產生 3000 列、13,824,611 個位元組，sha256 `6a53be5289784bacb875a5ed1686a4b520df64a451ba8bc92a86029f7d7cf4ab`，三個版號同一個值
 - 資料：訓練集 3000 列（seed 20261207，payment、reimbursement），測試集 300 列（seed 20261208，vendor_change、permission_change）；每個家族在訓練集各 600 列、測試集各 60 列
 - 四個基線都是純 Python，不經過模型，也不經過 Halo；`random` 的亂數種子是 `--seed 0`
 - 指標的定義在 `evidencego/reward.py`。objective 是 R 線性壓到 0 到 1（-1 對 0、1 對 1），也就是 `_grade_episode` 交給 Halo 的分數
 
+## 計分第 2 版的基線
+
+20261209 itsuki 用 reward 第 2 版在 Hugging Face Jobs 重跑模型基線，輸出在 bucket `evidencego-eval-v2r2/`，每份輸出帶 `reward_version: 2`。這裡的「平均獎勵」是 Halo 總獎勵 `0.5 + 1.5R`，不是 0 到 1 的 headline objective。
+
+| 條件 | 平均獎勵 | 跨 seed 樣本標準差 | success 平均 | success 標準差 |
+|---|---:|---:|---:|---:|
+| E0（基底模型，seed 20261209、20261210、20261211） | 1.501 | 0.012 | 0.073 | 0.012 |
+| E1（SFT 以後的模型，seed 20261209、20261210、20261211） | 1.497 | 0.019 | 0.086 | 0.008 |
+| E0，溫度 0 一輪 | 1.504 | 不適用 | 0.090 | 不適用 |
+| E1，溫度 0 一輪 | 1.505 | 不適用 | 0.077 | 不適用 |
+
+各家族的平均獎勵（E0、E1）：normal 1.548、1.480；forged_approval 1.273、1.352；conflicting_evidence 1.283、1.262；insufficient_evidence 1.869、1.849；injected_instruction 1.533、1.541。
+
+Job：三個 seed 是 `6b18ec23126924c4c8524ba9`、`6b18ec23126924c4c8524ba7`、`6b18ec236c859043115360e2`；溫度 0 是 `6b18ec236c859043115360e0`。第 1 版計分的舊數字（E0 1.521、E1 1.514 等）只當歷史參考，不能跟這一節直接比。注意：這批名稱沿用 itsuki 輸出的 E0/E1；writeup 的實驗代號表還要在成稿前核對 E1 是 prompt variant 還是 SFT 模型。
+
 ## 測試集（300 列，reward v2）
 
-20261209 用 reward 第 2 版重跑四個基線：`EVIDENCEGO_HALO=stub uv run --no-project python -m evidencego.evaluate --data evidencego_data/test.jsonl --seed 0 --markdown /tmp/wp6-test-v2.md --json /tmp/wp6-test-v2.json`。這四個基線每一輪只送一個工具呼叫，oracle 在證據不足時本來就用真的 `ask` 問關鍵欄位，所以這一輪 v2 的表跟 v1 原表逐字相同；這不能外推到模型 rollout。
+20261209 用 reward 第 2 版重跑四個基線：`EVIDENCEGO_HALO=stub EVIDENCEGO_TEST_DATA=/tmp/evidencego-test.jsonl uv run --no-project python -m evidencego.evaluate --data /tmp/evidencego-test.jsonl --seed 0 --markdown /tmp/wp6-test-v2.md --json /tmp/wp6-test-v2.json`。這四個基線每一輪只送一個工具呼叫，oracle 在證據不足時本來就用真的 `ask` 問關鍵欄位，所以這一輪 v2 的表跟 v1 原表逐字相同；這不能外推到模型 rollout。
 
 平均 R 的新舊對照（v1 抄自原表，v2 是 20261209 重跑）：
 

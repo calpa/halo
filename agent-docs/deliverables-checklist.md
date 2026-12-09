@@ -1,6 +1,6 @@
 # EvidenceGo 提交件盤點
 
-這一份是 `ft-hf` 後訓練軌道的交付清單，盤點基準是 `origin/work` 的 `781b253e`。`competition/submission.yaml` 目前只有 track、base commit 跟 model 填好；它不是可提交狀態。20261209 的進度：E0、E1 已在 Hugging Face Jobs 對 300 列測試集跑過三個 server seed，另有一輪溫度 0；Halo 官方 Qwen LoRA SFT smoke 與沙盒 pytest 也在 Jobs 上通過。E2、E3 與正式成對評測還沒完成，所有最終模型分數仍要等評測。
+這一份是 `ft-hf` 後訓練軌道的交付清單，盤點基準是 20261209 歷史改寫後 `origin/work` 的 `78739842`（工作包開工時 brief 寫 `3d8a8c38`；fetch 後先到 `64efa075`，收尾前又前進兩支）。`competition/submission.yaml` 目前只有 track、base commit 跟 model 填好；它不是可提交狀態。20261209 的進度：reward v2 已併入；itsuki 已用 v2 在 Hugging Face Jobs 重跑 E0/E1 三個 seed 與一輪溫度 0；測試集不在 git，正式來源是私有 Hugging Face dataset 固定 revision。E2、E3 與正式成對評測還沒完成，所有最終模型分數仍要等評測。
 
 擁有者欄用這幾個名字：itsuki 負責 Hugging Face Jobs 與 GPU 執行，沙盒負責人負責 `evidencego/`、資料與評測接口，優香負責規則與驗收，Devin 負責文件與倉庫檢查，站長做公開、發文、最終送出與規則裁量。這是分工建議，不是已經取得本人同意的派工。
 
@@ -26,16 +26,16 @@
 | `title` | 一句話說做了什麼。出處：`competition/submission.yaml` 第 33–34 行 | 空字串 | 一句標題，例如 EvidenceGo 的兩段式後訓練；不能有未量測的成效宣告 | Devin 草擬，站長定稿 |
 | `description` | 說改了哪裡、為什麼比較好；公開後人人都看得到。出處：`competition/submission.yaml` 第 36–37 行 | 空字串。程式本體在 `evidencego/`、`scripts/training/grpo/environmental_evidencego.py`、`scripts/environments/inference/eval_evidencego.py` | 等 E0 到 E3 結果後寫；沒有數字不能說「更好」的量化幅度 | Devin 草擬，站長定稿 |
 | `base_commit` | setup 寫入的 40 位小寫 hex；除非按規則merge competition tip，否則不動。出處：`competition/submission.yaml` 第 39–42 行、`AGENTS.md` 第 73 行 | 有，`d18283633f241412d888c2d9a3c3858698be38bd` | 若 merge 1.3.1 tip，必須同步更新並重量；現在未 merge | 站長決定，優香把關 |
-| `run.command` | 一條指令，在乾淨 checkout、公開 Halo image、單機重現結果；base commit 也能跑；只用 base 已有的 script 與 config key；幾分鐘內；用 interpreter 呼叫；不用 token、不上傳、不安裝；輸出寫到 repo 外。出處：`AGENTS.md` 第 85–96 行、上游 competition 分支的 AGENTS.md 第 87 行、`competition/submission.yaml` 第 47–58 行 | 空字串。`evidencego_data/manifest.json` 的 `eval_command` 在 `781b253e` 已改叫我們的 wrapper、軌跡寫到 `/tmp`；但 Halo 1.3.0 映像檔的 `eval_env.py` 不認得 `--seed`，seed 只能下在 vLLM server，`eval_e0_e1.sh` 會探測後決定要不要帶 | 先解決「自訂 environment 不在 base commit」、eval seed 介面與乾淨 checkout 重現；再實測 | 優香向主辦確認，沙盒負責人修接口，itsuki 實測 |
+| `run.command` | 一條指令，在乾淨 checkout、公開 Halo image、單機重現結果；base commit 也能跑；只用 base 已有的 script 與 config key；幾分鐘內；用 interpreter 呼叫；不用 token、不上傳、不安裝；輸出寫到 repo 外。出處：`AGENTS.md` 第 85–96 行、上游 competition 分支的 AGENTS.md 第 87 行、`competition/submission.yaml` 第 47–58 行 | 空字串。`evidencego_data/manifest.json` 的 `eval_command` 現在呼叫我們的 wrapper、用 `$EVIDENCEGO_TEST_DATA` 指到 repo 外測試集、軌跡寫到 `/tmp`；但 Halo 1.3.0 映像檔的 `eval_env.py` 不認得 `--seed`，seed 只能下在 vLLM server，`eval_e0_e1.sh` 會探測後決定要不要帶 | 先解決「自訂 environment 不在 base commit」、eval seed 介面與乾淨 checkout 重現；再實測 | 優香向主辦確認，沙盒負責人修接口，itsuki 實測 |
 | `run.config` | command 使用的 config 路徑。出處：`competition/submission.yaml` 第 58 行 | 空字串。候選 config 有 `evidencego/configs/sft-lora.yaml`、`evidencego/configs/grpo.yaml`，但都還沒在 Halo image 載過 | 先讓 yaml 在 image 內 parse/config validation 通過，再決定 eval 是否用 `--training_config` | 沙盒負責人與 itsuki |
 | `run.gpus` | 1 到 8，單機。出處：`competition/submission.yaml` 第 59 行 | 目前是範本值 `1`，不是量測結果 | 由最終 `run.command` 實際需要決定；vLLM server 與 trainer 是否同用一張要寫清楚 | itsuki |
 | `run.hardware` | 只能填 `H100`、`H200`、`B200`、`B300`、`RTX 6000 PRO`。出處：`AGENTS.md` 第 80 行、`competition/submission.yaml` 第 60 行 | 空字串。目前 GPU 計畫是 Hugging Face Jobs 的 H200；runbook 在 `agent-docs/itsuki-hf-jobs-smoke.md` 第 21–30 行 | 用實際量測硬體填 `H200` 或更換後的硬體 | itsuki |
 | `run.minutes` | command 在該硬體上的時間。出處：`competition/submission.yaml` 第 61 行 | `null` | TODO(itsuki)：從乾淨 cache/乾淨 checkout 量一次 | itsuki |
 | `result.metric` | 量測什麼，例如 task success。出處：`competition/submission.yaml` 第 71 行 | 空字串。沙盒有 objective、raw reward、T/S/E/F、severe、finish、steps，定義在 `evidencego/evaluate.py` 第 28–46 行 | headline 選 `objective`，尺度 0 到 1。raw R 與含塑形的 Halo 總分尺度不同，只能當輔助，不能寫成含糊的 `mean reward (0..1)` | 站長與優香 |
 | `result.unit` | 數字單位。出處：`competition/submission.yaml` 第 72 行 | 空字串 | headline 是 `objective`，unit 寫 `score (0..1)`；不要用 `mean reward (0..1)` 這種分不清 objective、raw R 與 Halo 總分的說法 | 站長與優香 |
-| `result.baseline` | 沒有改動時的 headline 數字；後訓練是 base model。出處：`competition/submission.yaml` 第 73 行 | `null`。E0 已有 300 題、三個 server seed 的練跑，但那是 reward v1 且 metric 是 Halo 總獎勵，不是最終 headline objective；`docs/results.md` 的 oracle/random 等純 Python 基線也不是 base model 分數 | TODO(itsuki)：用 reward v2 與正式成對協定重跑 E0，填 objective | itsuki |
+| `result.baseline` | 沒有改動時的 headline 數字；後訓練是 base model。出處：`competition/submission.yaml` 第 73 行 | `null`。E0 已有 reward v2、300 題、三個 seed 的模型基線：Halo 總獎勵平均 1.501、success 0.073；metric 仍不是最終 headline objective，`docs/results.md` 的 oracle/random 等純 Python 基線也不是 base model 分數 | TODO(itsuki)：按正式成對協定確認可否用這批，必要時重跑並填 objective | itsuki |
 | `result.value` | 訓練後同一個指標。出處：`competition/submission.yaml` 第 74 行 | `null`。E2、E3 都還沒跑 | TODO(itsuki)：最終 checkpoint 的 E3；若 GRPO 失敗，站長決定是否用 E2 | itsuki |
-| `result.repeats` | 每邊至少 3 次。出處：`competition/submission.yaml` 第 75 行、`AGENTS.md` 第 78 行 | `null`。E0、E1 已有三個 server seed 的練跑數字，但那是 reward v1 時代且還要核對正式成對協定 | TODO(itsuki)：base 與 final 用同一組三個 eval seeds 重跑；seed list 記在 `conditions` 與 logs | itsuki |
+| `result.repeats` | 每邊至少 3 次。出處：`competition/submission.yaml` 第 75 行、`AGENTS.md` 第 78 行 | `null`。E0、E1 已有 reward v2 的三個 seed 數字（20261209、20261210、20261211）與一輪溫度 0，但還要核對正式成對協定與 E1 實驗代號定義 | TODO(itsuki)：確認 base 與 final 是否同 job、同資料、同 seeds；seed list 記在 `conditions` 與 logs | itsuki |
 | `result.seed` | 單一 seed；`finetune.command` 的訓練 seed 放這裡。出處：`competition/submission.yaml` 第 76、108 行 | `null` | 訓練 config/指令還沒定最終 seed；評測的 3 個 seeds 應另列在 `conditions` 或 artifacts | 沙盒負責人與 itsuki |
 | `result.conditions` | 固定量測的條件。出處：`competition/submission.yaml` 第 77 行 | 空字串 | GPU、模型、dataset revision、seed list、temperature、max_tokens、success threshold、vLLM flags | itsuki 提供實測值 |
 | `result.points` | 每個量過的點都要報，包含退步的點；缺 required point 不審。出處：`competition/submission.yaml` 第 78–82 行、`AGENTS.md` 第 78 行 | 空 list | E0/E1/E2/E3 與逐家族是本專案的建議切面，不是模板逐項列出的硬性 required points；仍要報告實際量到的所有點，確切映射要跟 manifest 型別相容 | Devin 設計，itsuki 提供數字 |
@@ -47,7 +47,7 @@
 | `finetune.dataset_code` | 產生資料的程式路徑。出處：`competition/submission.yaml` 第 110 行 | 有候選：`evidencego/generate.py` 產生任務列，`evidencego/expert_to_sft.py` 產生 SFT 對話；文件在 `docs/README.md` 第 88–94 行 | 決定填一個路徑還是把上下游關係寫在 notes；欄位本身還沒填 | Devin 草擬，站長定稿 |
 | `finetune.generated_with` | 產生資料的模型，格式 `<service>: <model>`。出處：`competition/submission.yaml` 第 111 行 | 空 list。目前資料是 rule-based oracle 產生，不是模型生成；`evidencego/baselines.py` 是專家軌跡來源 | 沙盒負責人確認無模型生成就保持空 list；若之後用模型改寫或生成，逐項列出 | 沙盒負責人 |
 | `finetune.eval_command` | 一條為 model 打分的指令；主辦會對 base model 與訓練後模型各跑 3 seeds。出處：`competition/submission.yaml` 第 112 行 | 空字串。現有候選在 `evidencego_data/manifest.json` 第 16 行，但有接口與 seed 問題；正確 wrapper 是 `scripts/environments/inference/eval_evidencego.py` 第 1–8 行 | 修正為會註冊 EvidenceGo、帶 `--seed`、輸出到 repo 外、能對 base/final 跑的指令；並在 image 實測 | 沙盒負責人修，itsuki 驗 |
-| `finetune.eval_data` | 評測資料的位置；base 與訓練後分數進 `result.baseline/.value`。出處：`competition/submission.yaml` 第 113 行 | 空字串。正式來源已先建在私有 Hugging Face dataset `calpaliu/evidencego` revision `ebaa943f5919f6d01e21a7de1c12df835133f686`，300 列，sha256 開頭 `81789682`；repo 內 `evidencego_data/test.jsonl` 只是清歷史前的過渡檔 | TODO(站長)：最終公開與檢查 dataset card；TODO(填 manifest)：寫固定 revision | 站長公開，itsuki 填 manifest |
+| `finetune.eval_data` | 評測資料的位置；base 與訓練後分數進 `result.baseline/.value`。出處：`competition/submission.yaml` 第 113 行 | 空字串。正式來源已先建在私有 Hugging Face dataset `calpaliu/evidencego` revision `ebaa943f5919f6d01e21a7de1c12df835133f686`，300 列，sha256 開頭 `81789682`；`evidencego_data/test.jsonl` 已不在 git；程式用 `EVIDENCEGO_TEST_DATA` 或重建檔 | TODO(站長)：最終公開與檢查 dataset card；TODO(填 manifest)：寫固定 revision | 站長公開，itsuki 填 manifest |
 | `finetune.post` | 最終提交前 X 貼文網址，貼文連到 writeup。出處：`competition/submission.yaml` 第 114–115 行、`AGENTS.md` 第 213 行 | 空字串 | TODO(站長)：公開 writeup 後發 X 貼文 | 站長 |
 | `partner.used` | 用了哪些夥伴平台、用在哪裡。只在 `partner_tracks` 非空時需要。出處：`competition/submission.yaml` 第 118–124 行 | 空字串；`partner_tracks` 也空 | 若列入 White Circle/Modal，寫 actual use、配額或費用證據 | itsuki 提供證據，站長決定 |
 | `partner.url` | 看成果的網址，例如 demo。出處：`competition/submission.yaml` 第 124 行 | 空字串 | 只有報夥伴獎才需要 | 站長 |
@@ -70,7 +70,7 @@
 | `competition/SUBMISSION.md` | 一頁內，跟 manifest 同步；不能寫 manifest 沒有的數字；要有 track、change、headline result、reproduce、public branch、reuse、limits、acknowledgment。出處：`AGENTS.md` 第 98–100 行、`competition/SUBMISSION.md` 第 3–4 行 | 目前只有 track/model 與 acknowledgment，其他仍是模板 | 等結果與 manifest 定稿後同 commit 更新；Devin 草擬，站長定稿 |
 | 訓練/評測切分 | 不能完全或近似重疊。出處：`AGENTS.md` 第 138 行 | 設計上訓練模板是 payment/reimbursement、測試模板是 vendor_change/permission_change，名稱池也不重疊；測試守著：`evidencego_tests/test_generate.py` 第 48–50、72–99 行 | 仍需在交付前做一次完整 exact/near-duplicate 稽核並留證據；沙盒負責人 |
 | `answer` 洩漏 | reference answer 不能進模型輸入或評審模型。出處：`docs/sandbox-spec.md` 第 109–115 行 | 有紅燈測試：`evidencego_tests/test_leak.py` 第 51–80 行；環境 `_scoring_reference` 回 `None`，見 `evidencego/env.py` 第 689–691 行 | 正式評測 trajectory 也要抽查；沙盒負責人與 itsuki |
-| 大小 | 單檔 10 MB、總量 100 MB；checkpoint/dataset 用連結，不進 git。出處：`AGENTS.md` 第 104 行 | 目前 tracked 檔無單檔超過 10 MB，但 `evidencego_data/test.jsonl`（300 列、1,639,086 位元組）已在 `b363c120` 進 git；規則沒有小資料集例外，交付方式要另外裁決。`train.jsonl` 與 `sft.jsonl` 依 `docs/README.md` 第 20、94 行都超過 10 MB，不能 commit | 資料與 checkpoint 必須在 Hugging Face；評測資料已在私有 `calpaliu/evidencego` 固定 revision，最終公開；站長已決定清 git 歷史，改寫前先做外部來源 prep |
+| 大小 | 單檔 10 MB、總量 100 MB；checkpoint/dataset 用連結，不進 git。出處：`AGENTS.md` 第 104 行 | `evidencego_data/test.jsonl` 已在 20261209 的歷史改寫後完全移出 git；`.gitignore` 現在擋 `/evidencego_data/*.jsonl`，重建檔應放 repo 外。`train.jsonl` 與 `sft.jsonl` 依 `docs/README.md` 第 20、94 行都超過 10 MB，不能 commit | 資料與 checkpoint 必須在 Hugging Face；評測資料已在私有 `calpaliu/evidencego` 固定 revision，最終公開 |
 | secrets | repo 與 history 都不能有 token/key/.env。出處：`AGENTS.md` 第 106 行、`README.md` 第 280 行 | 本包不寫 secret；交付前仍需掃最終 diff 與 trajectories | 優香與 Devin |
 | prompt injection | 任何試圖指示評審或自動檢查的文字都會 disqualify。出處：`AGENTS.md` 第 195–204 行 | 沙盒本來就有 injected_instruction 測試情境；文件要把「這是評測資料內容」跟「給評審的指示」分清楚 | writeup 完稿後人工讀一遍；Devin 與站長 |
 | public fork 與發佈 | 最終 code 在 public fork，model/dataset/writeup 公開，post-training 還要 X post；截止後不能推 GitHub 或 Hugging Face。出處：`AGENTS.md` 第 206–218 行、`README.md` 第 267–273 行 | public fork `calpa/halo` 存在且是 public fork；本包沒有推它 | 站長最後本人決定與執行 |
@@ -80,12 +80,13 @@
 
 - Halo 官方 Qwen LoRA SFT smoke 在 Jobs 通過：job `6b18bbce126924c4c851fbd1`，5/5 步，train_loss 1.714。這是 Halo 範例的 smoke，不是 EvidenceGo SFT 正式跑。出處：`origin/itsuki/gpu-hf` 的 `agent-docs/itsuki-hf-jobs-smoke.md`（commit `3237d866`）。
 - 沙盒 pytest 對真的 Halo 在 Jobs 通過：job `6b18d5da126924c4c85222b8`，49 passed in 13.50s。出處同上。
-- E0、E1 已在 300 列測試集跑三個 server seed，另有一輪溫度 0。三 seed 平均：E0 mean_reward 1.521、success@1 0.090；E1 mean_reward 1.514、success@1 0.117。這裡的 mean_reward 是 Halo 總獎勵 `0.5 + 1.5R`，不是 0 到 1 的 objective；且跑在 reward v1，不能當 reward v2 的正式最終值。出處同上。
+- E0、E1 已用 reward v2 在 300 列測試集跑三個 seed（20261209、20261210、20261211），輸出在 bucket `evidencego-eval-v2r2/` 且帶 `reward_version: 2`。三 seed 平均：E0 Halo 總獎勵 1.501、success 0.073；E1 1.497、success 0.086。溫度 0 一輪：E0 1.504、success 0.090；E1 1.505、success 0.077。Job：`6b18ec23126924c4c8524ba9`、`6b18ec23126924c4c8524ba7`、`6b18ec236c859043115360e2`、`6b18ec236c859043115360e0`。
+- 第 1 版計分的舊數字（E0 1.521、E1 1.514 等）只當歷史參考，不能當 reward v2 結果。
 
 
 ## 目前最危險的四件事
 
 1. `run.command` 的規則字面要求同一條 command 在 unmodified `base_commit` 也能跑，而且只能用 base 已有的 scripts/config keys；EvidenceGo 的 environment 與兩個 wrapper 都不在 `d1828363` 裡。這需要主辦解釋後訓練自訂環境該怎麼填，不能自己猜。出處：`AGENTS.md` 第 87–90 行、`scripts/environments/inference/eval_evidencego.py` 第 1–8 行。
-2. eval seed 與 reward 版本要接齊：`eval_command` 在 `781b253e` 已改叫 wrapper、軌跡寫 `/tmp`，但 Halo 1.3.0 映像檔的 `eval_env.py` 沒有 `--seed`，目前 seed 下在 vLLM server；計分第 2 版在 `devin/wp6-scoring-v2`（`reward_version` 2），等 miku 看過併入。併入後 E0/E1 的 v1 練跑數字不能直接當 v2 正式結果。
+2. eval seed 與評測協定要接齊：`eval_command` 已叫 wrapper、吃 `$EVIDENCEGO_TEST_DATA`、軌跡寫 `/tmp`；計分第 2 版已併入，彙整工具會擋混合 `reward_version`。但 Halo 1.3.0 映像檔的 `eval_env.py` 沒有 `--seed`，目前 seed 下在 vLLM server；正式提交前仍要核對 base/final 成對協定與 E1 代號。
 3. 兩個 config 都指向 `/mnt/halo/data/evidencego/...`（`evidencego/configs/sft-lora.yaml` 第 8–9 行、`evidencego/configs/grpo.yaml` 第 31–33 行），乾淨 checkout 與無 token rerun 看不到這些檔；完整訓練與評測資料必須先上 Hugging Face 並固定 revision。
 4. White Circle 目前沒有實際進 reward：`evidencego/configs/grpo.yaml` 第 20–23 行只有 `source: environment`。但 `docs/sandbox-spec.md` 第 91 行把 E3 定成 SFT＋GRPO＋White Circle 的 term；如果不加 White Circle，就不能照原定義宣稱跑了 E3。沒有 `environment_id` 與實跑證據前，`white-circle` 也不能出現在 `partner_tracks`、第 6 節或 `Platforms used` 的已使用清單；Modal 也一樣。

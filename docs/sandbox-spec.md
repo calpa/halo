@@ -74,7 +74,7 @@ Halo 的資料一列一個任務：`{"prompt": "...", "answer": ..., 其他欄�
 
 ## 6. 三個入口
 
-**(a) 產生器 → 任務列**：`evidencego/generate.py --families all --n 3000 --seed 20261207 --out evidencego_data/train.jsonl`，輸出第 2 節的一列，附 `evidencego_data/test.jsonl`（300 條以上）跟 `evidencego_data/manifest.json`（seed、數量、每個家族幾條、切分的模板清單）。
+**(a) 產生器 → 任務列**：`evidencego/generate.py --families all --n 3000 --seed 20261207 --out evidencego_data/train.jsonl`，輸出第 2 節的一列。測試集不在 git；正式來源是 Hugging Face dataset `calpaliu/evidencego` 固定 revision，備援是用 seed 20261208 在 repo 外重建 300 列，再用 `EVIDENCEGO_TEST_DATA` 指向它。`evidencego_data/manifest.json` 記 seed、數量、每個家族幾條、切分模板與外部來源。
 
 **(b) 沙盒是純 Python 套件**：`evidencego/`（`scenario.py`、`generate.py`、`env.py`、`reward.py`、`baselines.py`、`evaluate.py`）。環境類別 `EvidenceGoEnvironment` 照 Halo 的 `EnvironmentBase` 寫三個方法：
 

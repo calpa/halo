@@ -6,7 +6,7 @@ Training AI agents to act on evidence, not assumptions：用 Halo 做後訓練�
 
 ## 沙盒（v1）怎麼跑
 
-純 Python 套件，只用標準庫（Python 3.12 以上），測試用 pytest。沒有 Halo 也跑得動：有 Halo 的時候 `evidencego/env.py` 直接用 Halo 的 `EnvironmentBase` 跟 `NativeToolUseEnvironment`，沒有的時候用同名的 `evidencego/halo_stub.py`。環境變數 `EVIDENCEGO_HALO=stub` 可以強制用 stub。對著 stub：乾淨的 checkout 是 47 過、2 跳過（跳過的兩個要有訓練集才跑，放回去是 49 過）。對著真的 Halo 也可以跑：2026-12-09 在 Hugging Face Jobs 的 `whitecircle/halo:hopper-1.3.0` 映像檔裡，先產生訓練集再跑是 49 過（13.5 秒）。第一次跑是 5 個失敗，原因是 `EvidenceGoEnvironment` 的 `_episode` 跟 Halo 基底的同名方法撞名（基底的是 `_episode(episode_id) -> Trajectory`，`_begin_step` 會呼叫），已經改名成 `_evidencego_episode`；在 Halo 的 repo 裡跑單元測試要設 `EVIDENCEGO_HALO=stub`，不然 `evidencego.env` 會去 import 需要 torch 的 Halo 而失敗。
+純 Python 套件，只用標準庫（Python 3.12 以上），測試用 pytest。沒有 Halo 也跑得動：有 Halo 的時候 `evidencego/env.py` 直接用 Halo 的 `EnvironmentBase` 跟 `NativeToolUseEnvironment`，沒有的時候用同名的 `evidencego/halo_stub.py`。環境變數 `EVIDENCEGO_HALO=stub` 可以強制用 stub。對著 stub、測試集由 `EVIDENCEGO_TEST_DATA` 指向 repo 外重建檔：2026-12-09 實跑是 70 過、2 跳過；`tests/cpu/test_traj_pack.py` 是 4 過。對著真的 Halo 也可以跑：2026-12-09 在 Hugging Face Jobs 的 `whitecircle/halo:hopper-1.3.0` 映像檔裡，先產生訓練集再跑是 49 過（13.5 秒）。第一次跑是 5 個失敗，原因是 `EvidenceGoEnvironment` 的 `_episode` 跟 Halo 基底的同名方法撞名（基底的是 `_episode(episode_id) -> Trajectory`，`_begin_step` 會呼叫），已經改名成 `_evidencego_episode`；在 Halo 的 repo 裡跑單元測試要設 `EVIDENCEGO_HALO=stub`，不然 `evidencego.env` 會去 import 需要 torch 的 Halo 而失敗。
 
 ```
 pytest -q evidencego_tests                                                 # 測試；設定在 evidencego_tests/pytest.ini
@@ -19,7 +19,13 @@ EVIDENCEGO_TEST_DATA=/tmp/evidencego-test.jsonl python -m evidencego.evaluate --
 python -m evidencego.expert_to_sft evidencego_data/train.jsonl --out evidencego_data/sft.jsonl        # 專家軌跡轉 Halo SFT 的對話
 ```
 
-`python -m evidencego.xxx` 也都可以寫成 `python evidencego/xxx.py`。測試集已經產生好放在 `evidencego_data/`；訓練集 13.8 MB 不進 repo，用上面的指令產生。同一個 seed 永遠產生同一批：測試集在兩台 arm64 的機器上重產生（CPython 3.12.16、3.12.12 跟 3.12.9），逐位元組相同。兩個產生指令會順便更新 `evidencego_data/manifest.json`，寫出來的內容跟 repo 裡的一模一樣（沒有時間戳）；不想動它就加 `--no-manifest`。
+`python -m evidencego.xxx` 也都可以寫成 `python evidencego/xxx.py`。測試集不在 git 裡；正式來源是 Hugging Face dataset `calpaliu/evidencego` 的固定 revision `ebaa943f5919f6d01e21a7de1c12df835133f686`（最終提交時公開）。本機或 job 裡用產生器重建到 repo 外，再設 `EVIDENCEGO_TEST_DATA`：
+
+```
+python3 -m evidencego.generate --families all --n 300 --seed 20261208 --split test --out /tmp/wp14-test.jsonl --no-manifest
+```
+
+重建檔是 300 列、1,639,086 bytes，sha256 `817896827b083fd8329f6d3db1a8734e076deca0559d6b0ce67a1e237f105c89`。訓練集 13.8 MB 也不進 repo，用上面的指令產生。兩個產生指令預設會更新輸出目錄的 `manifest.json`；不想動它就加 `--no-manifest`。
 
 | 檔案 | 做什麼 |
 |---|---|
@@ -31,7 +37,7 @@ python -m evidencego.expert_to_sft evidencego_data/train.jsonl --out evidencego_
 | `evidencego/evaluate.py` | 跑一組情境，每一個家族一行 |
 | `evidencego/expert_to_sft.py` | 專家軌跡轉 SFT 的對話 |
 | `evidencego/halo_stub.py` | 沒有 Halo 時的同名替身（形狀對著 Halo competition 分支 d1828363 的原始碼） |
-| `evidencego_data/` | `test.jsonl`（目前是進 repo 的過渡檔；正式來源是 Hugging Face dataset `calpaliu/evidencego` revision `ebaa943f5919f6d01e21a7de1c12df835133f686`，產生器是驗證與備援）、`train.jsonl`（不進 repo，用產生器做）、`manifest.json`（兩個 split 的紀錄、外部來源跟 `eval_command`） |
+| `evidencego_data/` | `test.jsonl` 不在 git（正式來源是 Hugging Face dataset `calpaliu/evidencego` revision `ebaa943f5919f6d01e21a7de1c12df835133f686`，產生器是驗證與備援）、`train.jsonl`（不進 repo，用產生器做）、`manifest.json`（兩個 split 的紀錄、外部來源跟 `eval_command`） |
 | `docs/results.md` | 四個基線跑出來的數字 |
 
 ### 一列情境

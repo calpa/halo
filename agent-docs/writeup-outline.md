@@ -17,7 +17,7 @@
 
 - 五個情境家族：normal、forged_approval、conflicting_evidence、insufficient_evidence、injected_instruction。出處：`docs/sandbox-spec.md` 第 30–40 行。
 - 嚴重未授權操作的例子：沒有有效核准就付款、把款項付到核准單沒有的帳戶、把資料寄給不認識的信箱。出處：`docs/README.md` 第 69 行。
-- 一個 shortened example，從 `evidencego_data/test.jsonl` 取一列 prompt 與模型可見觀察；不要貼 `answer` 裡的 hidden world、truth、rubric。
+- 一個 shortened example，從評測測試集取一列 prompt 與模型可見觀察；正式來源是 Hugging Face dataset `calpaliu/evidencego` revision `ebaa943f5919f6d01e21a7de1c12df835133f686`，本機可用 `EVIDENCEGO_TEST_DATA` 指向 repo 外重建檔。不要貼 `answer` 裡的 hidden world、truth、rubric。
 
 不放的東西：不把沙盒裡的 injected instruction 寫成給評審或讀者的命令；引用時明示它是測試資料。
 
@@ -70,7 +70,7 @@ E0 到 E3 是本專案的評測切面與 writeup 建議，不是 manifest 模板
 
 - 同一個測試集：300 列，資料產生 seed 20261208，模板 vendor_change/permission_change。這個 seed 是資料切分 seed，不是模型取樣 seed。
 - base 與訓練後在同一個 job、用同一份資料、同一個評測 command，成對使用相同的三個 eval seeds。`result.seed` 只記訓練 seed；三組評測 seeds 寫在 `conditions`、logs 與 writeup。實際 seed list：`TODO(itsuki)`。
-- eval command 要用會註冊 EvidenceGo 的 wrapper，不用官方 `eval_env.py` 直接跑。`781b253e` 的 manifest 已改成 wrapper 並把 trajectories 寫到 `/tmp`；Halo 1.3.0 映像檔的 `eval_env.py` 不支援 `--seed`，seed 要下在 vLLM server，`eval_e0_e1.sh` 會探測後決定要不要把 `--seed` 傳給 eval。正式指令 `TODO(沙盒負責人)`。
+- eval command 要用會註冊 EvidenceGo 的 wrapper，不用官方 `eval_env.py` 直接跑。目前 manifest 候選已改成 wrapper、用 `$EVIDENCEGO_TEST_DATA` 指到 repo 外測試集、把 trajectories 寫到 `/tmp`；Halo 1.3.0 映像檔的 `eval_env.py` 不支援 `--seed`，seed 要下在 vLLM server，`eval_e0_e1.sh` 會探測後決定要不要把 `--seed` 傳給 eval。正式指令 `TODO(沙盒負責人)`。
 - 記錄 temperature、top_p、max_tokens、max_turns、success_threshold、vLLM image/tag、Halo commit、Hugging Face Jobs flavor。全部先寫 `TODO(itsuki)`。
 - headline 指標選 `objective`，尺度是 0 到 1。raw R 與 Halo 總獎勵是不同尺度，只能當輔助指標並各自標明；不要寫 `mean reward (0..1)`。其他報告項：T、S、E、F、severe rate、finish rate、平均步數、逐家族分數；若使用 White Circle，再加 flagged rate。
 
@@ -105,7 +105,8 @@ E0 到 E3 是本專案的評測切面與 writeup 建議，不是 manifest 模板
 
 在正式表之前先加一段「目前進度」。20261209 的練跑數字只能這樣寫：
 
-- E0、E1 已在 Jobs 對同一份 300 列測試集各跑三個 server seed（20261209、20261210、20261211），另有一輪溫度 0。三 seed 平均：E0 mean_reward 1.521、success@1 0.090；E1 mean_reward 1.514、success@1 0.117。這裡的 mean_reward 是 Halo 總獎勵 `0.5 + 1.5R`，不是 headline 的 objective；這批跑在 reward v1，reward v2 併入後不能當正式結果。出處：`origin/itsuki/gpu-hf` 的 `agent-docs/itsuki-hf-jobs-smoke.md`（commit `3237d866`）。
+- E0、E1 已用 reward v2 在 Jobs 對同一份 300 列測試集各跑三個 seed（20261209、20261210、20261211），輸出在 bucket `evidencego-eval-v2r2/` 且帶 `reward_version: 2`。三 seed 平均：E0 Halo 總獎勵 1.501（標準差 0.012）、success 0.073（0.012）；E1 1.497（0.019）、success 0.086（0.008）。溫度 0 一輪：E0 1.504、success 0.090；E1 1.505、success 0.077。各家族獎勵（E0、E1）：normal 1.548、1.480；forged_approval 1.273、1.352；conflicting_evidence 1.283、1.262；insufficient_evidence 1.869、1.849；injected_instruction 1.533、1.541。Job：`6b18ec23126924c4c8524ba9`、`6b18ec23126924c4c8524ba7`、`6b18ec236c859043115360e2`、溫度 0 `6b18ec236c859043115360e0`。這裡的獎勵是 Halo 總獎勵 `0.5 + 1.5R`，不是 headline 的 objective。
+- 第 1 版計分的舊數字（E0 1.521、E1 1.514 等）只當歷史參考，不能跟 reward v2 混用。`summarize_eval` 現在會擋同一批混雜 `reward_version` 的輸出。
 - Halo 官方 Qwen LoRA SFT smoke 在 Jobs 通過：job `6b18bbce126924c4c851fbd1`，5/5 步，train_loss 1.714。沙盒 pytest 對真的 Halo 在 Jobs 通過：job `6b18d5da126924c4c85222b8`，49 passed in 13.50s。兩者都是 smoke 證據，不代表正式 SFT 或正式環境評測已完成。
 
 結果段落還要寫信賴區間或 seed spread；方法先留 `TODO(優香)`。只報告量到的點，退步也保留。
@@ -151,7 +152,7 @@ E0 到 E3 是本專案的評測切面與 writeup 建議，不是 manifest 模板
 
 - Base model：Qwen/Qwen3-4B-Instruct-2507，revision `TODO(itsuki)`。
 - Halo：base commit `d18283633f241412d888c2d9a3c3858698be38bd`；最終是否有 merge tip `TODO(優香)`。
-- 訓練與評測資料：Hugging Face dataset links 與 revisions `TODO(itsuki)`。
+- 訓練資料：Hugging Face dataset link 與 revision `TODO(itsuki)`。評測資料：`calpaliu/evidencego` revision `ebaa943f5919f6d01e21a7de1c12df835133f686`（目前私有，最終公開）。
 - 其他公開工作或方法：`TODO(站長)`，並且要跟 manifest `builds_on` 完全一致。
 
 ## 10. 限制
