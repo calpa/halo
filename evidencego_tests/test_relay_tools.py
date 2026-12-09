@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from evidencego import relay_contract, stamp_eval, step_diag
+from evidencego import holdout_stats, relay_contract, stamp_eval, step_diag
 
 
 def _checkpoint(path: Path, step: int, weights: bool = True) -> Path:
@@ -130,3 +130,31 @@ def test_step_diag_counts_groups_and_families_that_show_any_variation() -> None:
     assert summary["passes"] is False  # two families only: the rule asks for three
     dump["rows"] += [episode(4, 0.5, "injected_instruction"), episode(4, 0.9, "injected_instruction")]
     assert step_diag.summarize(dump)["passes"] is True
+
+
+def test_holdout_stats_separate_the_token_limit_from_running_out_of_steps() -> None:
+    def episode(**fields) -> dict:
+        return {
+            "reward": 1.5,
+            "success": False,
+            "truncated": False,
+            "stats": {},
+            "info": {"evidencego": {"format": 1.0, "finished": 1.0}},
+            **fields,
+        }
+
+    rows = [
+        {"rollout": {}},
+        episode(),
+        episode(success=True, stats={"length_capped": True}),
+        episode(truncated=True, info={"evidencego": {"format": 0.0, "finished": 0.0}}),
+        episode(generation_error="boom", info={}),
+    ]
+    summary = holdout_stats.summarize(rows)
+    assert summary["n"] == 4
+    assert summary["success"] == 0.25
+    assert summary["hit_token_limit"] == 0.25
+    assert summary["steps_exhausted"] == 0.25
+    assert summary["format_ok"] == 0.5
+    assert summary["finished"] == 0.5
+    assert summary["generation_errors"] == 1

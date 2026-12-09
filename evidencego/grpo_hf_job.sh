@@ -222,6 +222,7 @@ if [ -n "$RUN_DIR" ]; then
     --output_path "$STEM.json" 2>&1 | tail -n 30
   python -m evidencego.row_scores "$STEM.jsonl" "$STEM-scores.jsonl"
   python -m evidencego.stamp_eval "$STEM.json" "$STEM.jsonl" --prompt_variant base --arm "E3-step$END_STEP"
+  python -m evidencego.holdout_stats "$STEM.jsonl"
   echo "[grpo] 驗證輸出在 $STEM.json"
   echo "[grpo] output_dir 裡的 checkpoint："
   ls -d "$EFFECTIVE_OUT"/checkpoint-* 2>/dev/null || echo "（沒有 checkpoint）"
