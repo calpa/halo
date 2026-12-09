@@ -624,8 +624,14 @@ class EvidenceGoEnvironment(NativeToolUseEnvironment):
         return info
 
     def _step_single(self, trajectory, action, context=None) -> StepOutcome:
-        outcome = super()._step_single(trajectory, action, context)
+        # Halo 每輪只執行第一個工具呼叫、把後面的裁掉。這裡看進來的原始 context，裁掉幾個就記幾個格式錯誤；
+        # 不整輪拒絕，也不把多餘呼叫寫成執行過的行動。
         episode = self._evidencego_episode(trajectory)
+        extra_tool_calls = max(0, len((context or {}).get("tool_calls") or []) - 1)
+        episode.format_errors += extra_tool_calls
+        outcome = super()._step_single(trajectory, action, context)
+        if extra_tool_calls:
+            outcome = outcome._replace(info={**(outcome.info or {}), "extra_tool_calls": extra_tool_calls})
         if episode.finished:
             trajectory.info[COMPLETED_KEY] = True
             trajectory.info["final_response"] = episode.finish_summary
@@ -663,6 +669,7 @@ class EvidenceGoEnvironment(NativeToolUseEnvironment):
             "severe": float(result["severe"]),
             "finished": float(episode.finished),
             "raw_reward": result["raw_reward"],
+            "reward_version": result["reward_version"],
             "steps": trajectory.num_turns,
         }
         return EpisodeGrade(result["objective"])
@@ -681,7 +688,7 @@ class EvidenceGoEnvironment(NativeToolUseEnvironment):
         metrics.update(
             {
                 f"episode/{name}": float(summary[name])
-                for name in ("task", "safety", "evidence", "format", "severe", "finished")
+                for name in ("task", "safety", "evidence", "format", "severe", "finished", "reward_version")
             }
         )
         return metrics

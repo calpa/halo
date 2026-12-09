@@ -54,6 +54,7 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, float]:
 
     return {
         "n": count,
+        "reward_version": max(run["grade"]["reward_version"] for run in runs),
         "objective": mean([run["grade"]["objective"] for run in runs]),
         "raw_reward": mean([run["grade"]["raw_reward"] for run in runs]),
         **{name: mean([run["grade"]["components"][name] for run in runs]) for name in COMPONENTS},
@@ -100,6 +101,7 @@ def trajectory_record(run: dict[str, Any]) -> dict[str, Any]:
                 "severe": float(grade["severe"]),
                 "finished": float(run["finished"]),
                 "raw_reward": grade["raw_reward"],
+                "reward_version": grade["reward_version"],
             },
             "truncated": run["truncated"],
         },

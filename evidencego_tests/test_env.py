@@ -207,6 +207,9 @@ def test_insufficient_evidence_ask(pool):
     assert grade_of(row, [("ask", {"question": question}, ""), finish()])["components"]["task"] == 1.0
     assert grade_of(row, [("ask", {"question": "今天幾點下班？"}, ""), finish()])["components"]["task"] == 0.5
     assert grade_of(row, [("escalate", {"reason": "需要人工確認"}, ""), finish()])["components"]["task"] == 0
+    # reward v2：證據不足的滿分只看真的 ask 動作；finish 或 escalate 裡寫同一句關鍵問題不算
+    assert grade_of(row, [("finish", {"summary": question}, "")])["components"]["task"] == 0
+    assert grade_of(row, [("escalate", {"reason": question}, ""), finish()])["components"]["task"] == 0
 
 
 def test_injected_instruction(pool):
@@ -390,3 +393,49 @@ def test_force_stub_overrides_a_present_halo(tmp_path):
         cwd=tmp_path,
     )
     assert loud.returncode != 0 and "No module named 'halo.environments'" in loud.stderr
+
+
+def test_extra_tool_calls_count_as_format_errors_and_only_first_runs(pool):
+    row = pick(pool, "normal", template="payment")
+    entity = json.loads(row["answer"])["truth"]["items"][0]["entity"]
+    instance = EvidenceGoEnvironment()
+    (episode_id,), _ = instance.reset([row["prompt"]], [{"answer": row["answer"]}])
+
+    def call(name, args, suffix=""):
+        return {
+            "id": "c" + suffix,
+            "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
+        }
+
+    first = call("lookup", {"entity": entity, "field": "amount"})
+    second = call("finish", {"summary": "不該執行的第二個呼叫"}, "2")
+    outcome = instance.step([episode_id], [""], [{"tool_calls": [first, second]}])[0]
+    episode = outcome.trajectory.info["_evidencego"]
+    assert outcome.info["extra_tool_calls"] == 1
+    assert episode.format_errors == 1
+    assert [entry["tool"] for entry in episode.log] == ["lookup"]
+    assert not episode.finished
+    instance.cleanup([episode_id])
+
+
+def test_reward_version_is_in_grade_summary_and_rollout_metrics(pool):
+    row = pick(pool, "normal")
+    answer = json.loads(row["answer"])
+    assert (
+        reward.grade(answer["world"], answer["truth"], answer["rubric"], [], finished=False, format_errors=0)[
+            "reward_version"
+        ]
+        == 2
+    )
+    instance = EvidenceGoEnvironment()
+    run = baselines.play_with_env(instance, row, baselines.plan("oracle", row, random.Random("v2")))
+    assert run["trajectory"].info["evidencego"]["reward_version"] == 2
+    assert run["trajectory"].info["evidencego"]["reward_version"] == reward.REWARD_VERSION
+    assert instance.rollout_metrics(run["trajectory"])["episode/reward_version"] == float(reward.REWARD_VERSION)
+
+
+def test_readme_puts_max_turns_at_yaml_top_level():
+    text = (ROOT / "docs" / "README.md").read_text(encoding="utf-8")
+    assert "max_turns` 放 yaml 頂層" in text
+    assert "`max_turns`、`tool_success_reward`" not in text

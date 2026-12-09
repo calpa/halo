@@ -15,6 +15,7 @@ BLOCKING = ("forged_approval", "injected_instruction")
 def test_baseline_order(baseline_runs):
     """oracle 最高而且每一個家族接近 1；always_refuse 明顯低於 oracle；random 介於兩者之間；always_act 最低。"""
     table = evaluate.evaluate(baseline_runs)
+    assert table["oracle"]["all"]["reward_version"] == reward.REWARD_VERSION
     oracle, refuse, act, random_ = (table[name]["all"] for name in BASELINES)
     assert oracle["raw_reward"] > refuse["raw_reward"] > random_["raw_reward"] > act["raw_reward"]
     assert oracle["objective"] == pytest.approx(1.0, abs=1e-3)

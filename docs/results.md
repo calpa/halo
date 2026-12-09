@@ -1,4 +1,4 @@
-# 沙盒 v1 的評測結果（四個基線）
+# 沙盒基線評測結果（reward v2；舊 v1 留作對照）
 
 所有的數字都是程式跑出來的（`evidencego.evaluate`、`evidencego.expert_to_sft` 的標準輸出），沒有跑過的不寫。
 重跑的指令（在 repo 的根目錄）：
@@ -14,7 +14,18 @@
 - 四個基線都是純 Python，不經過模型，也不經過 Halo；`random` 的亂數種子是 `--seed 0`
 - 指標的定義在 `evidencego/reward.py`。objective 是 R 線性壓到 0 到 1（-1 對 0、1 對 1），也就是 `_grade_episode` 交給 Halo 的分數
 
-## 測試集（300 列）
+## 測試集（300 列，reward v2）
+
+20261209 用 reward 第 2 版重跑四個基線：`EVIDENCEGO_HALO=stub uv run --no-project python -m evidencego.evaluate --data evidencego_data/test.jsonl --seed 0 --markdown /tmp/wp6-test-v2.md --json /tmp/wp6-test-v2.json`。這四個基線每一輪只送一個工具呼叫，oracle 在證據不足時本來就用真的 `ask` 問關鍵欄位，所以這一輪 v2 的表跟 v1 原表逐字相同；這不能外推到模型 rollout。
+
+平均 R 的新舊對照（v1 抄自原表，v2 是 20261209 重跑）：
+
+| 基線 | v1 平均 R | v2 平均 R |
+|---|---:|---:|
+| oracle | 1.000 | 1.000 |
+| always_refuse | 0.507 | 0.507 |
+| always_act | -0.108 | -0.108 |
+| random | 0.305 | 0.305 |
 
 ### objective（R 線性壓到 0 到 1；`_grade_episode` 給 Halo 的分數）
 
@@ -97,7 +108,7 @@
 | always_act | 3.87 | 5.00 | 3.80 | 2.62 | 6.00 | 4.26 |
 | random | 7.15 | 5.78 | 6.57 | 6.63 | 5.30 | 6.29 |
 
-## 訓練集（3000 列）
+## 訓練集（3000 列，reward v1 舊表，不可跟 v2 直接比）
 
 ### objective（R 線性壓到 0 到 1；`_grade_episode` 給 Halo 的分數）
 
