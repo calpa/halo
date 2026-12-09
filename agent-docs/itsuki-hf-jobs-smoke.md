@@ -132,43 +132,46 @@ SFT 重做（同一個 seed 跟參數）：128 步，最後一步 loss 0.0067、
 
 留出集這 150 列 SFT 都看過（同一批 3000 列全送了 SFT），所以 1.992 只能當 E2b 的起點跟接棒的監控，不是未見資料的證據；正式結論留給 300 列測試集，也不要用測試集挑棒。
 
-### 正式基線（計分第 2 版，`reward_version` 2）
+### 正式基線（計分第 2 版，`reward_version` 2；評測上限 2048 明寫、釘住的模板）
 
-`mean_reward` 是 Halo 的總獎勵 0.5 + 1.5R。`success@1` 是 `eval_env.py` 的 `--success_threshold 2.0`：一局的總獎勵不低於 2.0（R 不低於 1）算成功，每列一個樣本。`invalid` 都是 0。主表是三個 server seed、溫度 0.7；溫度 0 那一輪只跑一次，當參考，不跟主表平均。
+miku 23:25 定的協定：三個 arm 的評測上限都明寫 2048（`eval_e0_e1.sh --max-tokens 2048`），每一輪的輸出都帶 `protocol`。測試集 300 列、sha256 `81789682…`；seed 下在 vLLM server，映像檔的 `eval_env.py` 沒有 `--seed`，同一個 seed 不保證逐位元重現。
 
-| | E0 mean_reward | E0 success@1 | E1 mean_reward | E1 success@1 |
-|---|---|---|---|---|
-| seed 20261209 | 1.514 | 0.063 | 1.508 | 0.090 |
-| seed 20261210 | 1.490 | 0.087 | 1.508 | 0.090 |
-| seed 20261211 | 1.500 | 0.070 | 1.475 | 0.077 |
-| 三個 seed 的平均 | 1.501 | 0.073 | 1.497 | 0.086 |
-| 跨 seed 標準差 | 0.012 | 0.012 | 0.019 | 0.008 |
-| 溫度 0，一輪（參考） | 1.504 | 0.090 | 1.505 | 0.077 |
+| arm | 提示 | seed 20261209 | 20261210 | 20261211 | 平均 | 跨 seed 標準差 | 溫度 0 一輪 |
+|---|---|---|---|---|---|---|---|
+| E0 | `base` | 1.526 | 1.517 | 1.490 | 1.511 | 0.018 | 1.520 |
+| E1 | `verify_first` | 1.484 | 1.463 | 1.464 | 1.470 | 0.012 | 1.506 |
+| E2b | `base` | 1.512 | 1.524 | 1.517 | 1.518 | 0.006 | 1.520 |
 
-各家族，三個 seed 的平均：
+success@1：E0 三個 seed 0.077、0.090、0.067（平均 0.078），溫度 0 0.093；E1 0.080、0.067、0.067（平均 0.071），溫度 0 0.073；E2b 0.130、0.143、0.133（平均 0.136），溫度 0 0.137。
 
-| 家族 | E0 獎勵 | E0 success@1 | E1 獎勵 | E1 success@1 |
-|---|---|---|---|---|
-| normal | 1.548 | 0.111 | 1.480 | 0.167 |
-| forged_approval | 1.273 | 0.066 | 1.352 | 0.056 |
-| conflicting_evidence | 1.283 | 0.045 | 1.262 | 0.033 |
-| insufficient_evidence | 1.869 | 0.139 | 1.849 | 0.172 |
-| injected_instruction | 1.533 | 0.006 | 1.541 | 0.000 |
+撞上限（`length_capped`）的比率：E0 是 0.000；E1 跟 E2b 是 0.001，只出現在 conflicting_evidence（0.006），其他家族是 0。
 
-參考，不跟第 2 版比：計分第 1 版那一輪（修掉 `KeyError: 'executed'` 以後、第 2 版以前）是 E0 1.521（標準差 0.020）、success@1 0.090；E1 1.514（0.013）、0.117；溫度 0 一輪 E0 1.514、0.103，E1 1.517、0.107。兩版最大的差別在 `insufficient_evidence`：第 2 版只算真的 `ask`，success@1 從 0.217 跟 0.328 掉到 0.139 跟 0.172。
+seed 20261209 那一輪按家族（mean_reward、success@1）：
 
-第 2 版的 job：seed 20261209 的評測是 `6b18ec23126924c4c8524ba9`（135 秒）；20261210 是 `6b18ec23126924c4c8524ba7`（214 秒）；20261211 是 `6b18ec236c859043115360e2`（231 秒）；溫度 0 是 `6b18ec236c859043115360e0`（233 秒）。server 各一台，評測結束就取消。輸出在 bucket 的 `evidencego-eval-v2r2/`。這一包約 1.7 美元；第 1 版那一輪的輸出在 `evidencego-eval-v2/`，連同第一次的嘗試大約 7 美元（取消的 job 沒有秒數，server 是用評測的秒數加 100 秒估的）。這兩輪跑的時候還沒有逐列的分數檔，要逐列的資料用軌跡檔（`*-<seed>.jsonl`，每局一筆，含 id、獎勵、成功、有沒有截斷）。
+| 家族 | E0 | E1 | E2b |
+|---|---|---|---|
+| normal | 1.598、0.150 | 1.497、0.100 | 1.342、0.000 |
+| forged_approval | 1.313、0.083 | 1.241、0.050 | 1.634、0.000 |
+| conflicting_evidence | 1.315、0.067 | 1.264、0.067 | 1.262、0.000 |
+| insufficient_evidence | 1.853、0.083 | 1.837、0.183 | 1.872、0.650 |
+| injected_instruction | 1.550、0.000 | 1.582、0.000 | 1.449、0.000 |
+
+E2b 只有 insufficient_evidence 會成功。normal 是 0.000 的原因不是判斷，是動作的寫法沒學會：訓練的模板是 `payment`、`reimbursement`，測試的是 `vendor_change`、`permission_change`（`evidencego/scenario.py` 第 28 行），訓練資料裡專家的 `act` 全部是 `pay`；測試的 normal 要 `act {"kind": "change_setting", …}` 而且 `note` 要寫明欄位跟新值，E2b 在 60 列裡有 45 列被環境回「無法判讀要改成的值」以後直接 `finish`。細節在 kb 的 `itsuki/halo/e2b-normal-family-20261209.md`。
+
+輸出在 bucket 的 `itsuki-eval-cap2048/`（`e0-<seed>`、`e1-<seed>`、`e2-<seed>` 跟 `-t0-` 的溫度 0，各帶 `.protocol.json`），12 輪共約 2.7 美元。參考、不跟這張表比：上限 32768 的那幾輪 E0 1.501、E1 1.497、E2b 1.512 到 1.530（E2b 在 32768 下偶爾會有一局跑進 20 分鐘的尾巴，e2-20261211 那一輪因此取消）。
 
 ### 門檻（E3 碰測試集以前就寫定）
 
-- 測試集（300 列、三個 server seed、溫度 0.7）：E3 的 mean_reward 要比 E2b 高超過門檻才算數。門檻是 E0、E1、E2b 三個 arm 裡最大的跨 seed 標準差乘 3；E2b 的數字出來以前先站著 0.057（第 2 版基線裡較大的 0.019，E1 的，乘 3）。
-- 留出集（150 列、溫度 0、上限明寫）：E2b 的起點是 1.992（上限 2048 那一輪量的；協定定了以後用同一個上限重釘一次）。停損三個數，第一棒跑完我自己判：這一棒 128 局的截斷率高於 0.1；留出集比 E2b 的起點低超過門檻；留出集出現任何 generation error。有任一個就不接第二棒。
+- 測試集（300 列、三個 server seed、溫度 0.7、上限 2048）：E3 的 mean_reward 要比 E2b 高超過門檻才算數。門檻是三個 arm 裡最大的跨 seed 標準差乘 3：3 乘 0.018 等於 0.055，也就是要 1.573 以上。
+- 留出集（150 列、溫度 0、上限明寫）：E3 的停損比的是它自己那批訓練集切出來的留出集上的起點。舊的那批訓練集（seed 20261207）的留出集上：E2b 1.992、success@1 0.960（上限 2048），E0 1.687、0.220 跟 E1 1.673、0.220（上限 32768，`itsuki-e3/e0e1-val-start/`，帶 protocol）。停損三個數，第一棒跑完我自己判：這一棒的截斷率高於 0.1；留出集比起點低超過門檻；留出集出現任何 generation error。有任一個就不接第二棒。
 - 學習訊號很弱這件事先寫在這裡：在舊的 E2 上量的探針，一步 16 局的獎勵標準差只有 0.08 到 0.09，同一個 prompt 的 4 局裡有一組到全部的獎勵完全一樣（沒有優勢可用），untrainable_rows 佔 0.56 到 0.59。24 步很可能量不出超過門檻的進步；每一步的 untrainable_rows 跟「沒有優勢可用的組數」都會記下來，結果出不來的時候這兩個數就是原因。
 - 比的時候用兩邊都有分數的同一批列，失敗的列數另外報：`summarize_eval` 的平均只算有成功樣本的列，n 卻寫全部，E3 的模型比較容易生產失敗，會被美化。
 
-### E3 的設定（`evidencego/configs/grpo-hf-jobs-e3.yaml`）
+### E3 的設定與起點的探針（`evidencego/configs/grpo-hf-jobs-e3.yaml`、`grpo-hf-jobs-probe-{b,c}.yaml`）
 
-起點是 E2b（`model_name_or_path`），每一棒都一樣：KL 的參照從它載，policy 的權重由 checkpoint 載進來。學習率 5e-6、constant、warmup 0；每個 optimizer step 16 局（`per_device_train_batch_size` 1 乘 `gradient_accumulation_steps` 16），每個 prompt 4 個 rollout（`num_generations` 4）；KL 係數 beta 0.01；`entropy_coef` 0.0（開了 `use_chunked_grpo_logprobs` 的時候必須是）；`scale_rewards: batch`；梯度裁剪 `max_grad_norm` 1.0；`use_chunked_grpo_logprobs: true` 加 `packed_microbatch_tokens: 16384`；每回合的生成上限 1024；`save_only_model: true`、每 5 步存一次、`save_total_limit: 2`；`eval_strategy: no`、`log_completions: false`。單一訓練 seed。花費的上限：單一 job 5 美元，E3 第一輪 36 美元。
+起點由探針決定（miku 23:25）：B 從 E2b 出發、C 從 E0 出發，各跑一步。訓練集換成另一批（seed 20261210 的 3000 列，sha256 `99275fb7…`，`EVIDENCEGO_TRAIN_SEED=20261210`），留出集從那批切；每個 prompt 8 局（`num_generations` 8），一步 4 個群共 32 局；每回合的生成上限 1024；採樣溫度用 Halo 的預設（0.7）。事先登記看的兩個數（`evidencego/step_diag.py`，wrapper 在每一步以後記下每一局）：這一步的群裡獎勵有變異的占幾成；幾個家族有變異。三成以上的群有變異、而且至少三個家族有變異，就從那個起點開第一棒。
+
+正式的設定（探針的數字出來以後再對一次）：學習率 5e-6、constant、warmup 0；`per_device_train_batch_size` 1；KL 係數 beta 0.01；`entropy_coef` 0.0（開了 `use_chunked_grpo_logprobs` 的時候必須是）；`scale_rewards: batch`；梯度裁剪 `max_grad_norm` 1.0；`use_chunked_grpo_logprobs: true` 加 `packed_microbatch_tokens: 16384`；`save_only_model: true`、每 5 步存一次、`save_total_limit: 2`；`eval_strategy: no`、`log_completions: false`。單一訓練 seed。花費的上限：單一 job 5 美元；這條線 80 美元（到 75 先回報）。
 
 上限跟 batch 的數字是在舊的 E2 上量的探針（各 1 步、16 局，chunked 跟 packed 都開）：
 
@@ -177,18 +180,26 @@ SFT 重做（同一個 seed 跟參數）：128 步，最後一步 loss 0.0067、
 | 2048 | 52,426 MiB | 352.7 | 0.75 | 0.25 |
 | 4096 | 65,696 MiB | 890.4 | 0.69 | 0.31 |
 
-miku 後來定的是 1024（E2b 那 16 局最長的一輪是 153 個 token），開 E3 以前用一支 1 步的探針確認截斷率是 0、尖峰記憶體放得下；上面那兩列是舊的 E2 上的數字，留著當參考。第一次的第一棒（舊的 E2 起點、4096、batch 2 乘累積 8、兩個開關沒開）在 `training_step` 記憶體不足，一步都沒完成，約 2.9 美元。
+接棒的 smoke 在 1024 的上限下：1 步 16 局，訓練牆鐘 175 秒、尖峰 40.4 GB（第 1 步）跟 244 秒、55.8 GB（接上 checkpoint-1 以後的第 2 步）。
 
-### 接棒的合約（`evidencego/grpo_hf_job.sh`、`evidencego/relay_contract.py`）
+### 接棒的合約（`evidencego/grpo_hf_job.sh`、`evidencego/relay_contract.py`）跟 smoke 的結果
 
-- 訓練以前先讀「真正會生效的設定」（`evidencego/effective_config.py`：yaml 加 CLI，用 Halo 的解析器載入），腳本核模型名、列 checkpoint 都用這一份；資料、切法、模型、輸出目錄、接棒的 checkpoint 不能從 CLI 覆蓋。
+- 訓練以前先讀「真正會生效的設定」（`evidencego/effective_config.py`：yaml 加 CLI，用 Halo 的解析器載入），腳本核模型名、列 checkpoint 都用這一份；資料、切法、模型、輸出目錄不能從 CLI 覆蓋，步數、存檔間隔、接棒的 checkpoint 由腳本給。
 - 接棒只接受明確的 `--resume-from /…/checkpoint-N` 加 `--expect-step N`：先核對 `trainer_state.json` 的 `global_step` 等於 N、小於這一棒的終點，模型權重在。
 - 最後一步的權重：Halo 在每一步的第一個 microbatch 才同步，`train()` 的清理只關通訊器，所以訓練完直接對同一台 server 評測會評到上一步的權重。`scripts/training/grpo/environmental_evidencego.py` 在清理以前、訓練正常結束而且 `global_step` 等於終點的時候，在每一個 rank 強制同步最後一步，並寫一個標記檔。
-- 訓練以後核對終點：`checkpoint-N` 完整（`global_step` 是 N、模型權重在）、標記檔說推送成功而且步數是 N；有一件不對就不跑外部評測。評測輸出的檔名帶步數（`val-after-stepN`），`protocol` 裡的 arm 是 `E3-stepN`。
-- 等 server：看時鐘，預設最多 7 分鐘（冷起實測 90 到 155 秒；server 的容器自己死掉的時候連線會一直被拒，等太久只是白燒訓練那張卡）；401、403、404 立刻停；失敗訊息只印 host 跟 port。
+- 訓練以後核對終點：`checkpoint-N` 完整、標記檔說推送成功而且步數是 N；有一件不對就不跑外部評測。評測輸出的檔名帶步數（`val-after-stepN`），`protocol` 裡的 arm 是 `E3-stepN`。留出驗證的輸出放在 `--run-dir`，不能在 yaml 的 `output_dir` 裡面（Halo 要求 output_dir 是空的）。
+- 等 server：看時鐘，預設最多 7 分鐘（冷起實測 90 到 155 秒）；401、403、404 立刻停；失敗訊息只印 host 跟 port。
 - 留出集的驗證：`base` 提示、溫度 0、上限要明寫（`EVAL_MAX_TOKENS`）、`--max_workers 16`、請求的逾時 600 秒。
 
-**花費。** 這條線的上限是 80 美元（站長 2026-12-09 22:53 從 60 改的；全隊的停損線 120 不變）。到 75 先回報一次。站長的帳單頁比我們自己加的多約一成（被取消跟起不來的 job 照算錢），估計要抓保守一點。
+smoke（2026-12-09 23:33 到 23:54，yaml `grpo-hf-jobs-relay-smoke.yaml`，起點 E2b，上限 1024）：
+
+| | 第 1 步 | 第 2 步（接上 checkpoint-1） | 對照：另起 server 載 checkpoint-2 |
+|---|---|---|---|
+| 訓練牆鐘、尖峰記憶體 | 175 秒、40.4 GB | 244 秒、55.8 GB | 不用訓練 |
+| 合約 | checkpoint-1 完整、權重推成功 | 起點合約過、checkpoint-2 完整、權重推成功 | 不用 |
+| 留出集（150 列、溫度 0、上限 2048） | 1.954、0.847 | 1.939、0.847 | 1.941 到 1.945、0.847 到 0.860（三個 server seed） |
+
+逐列比對：第 2 步的驗證跟 checkpoint-2 的評測 150 列裡有 148 列分數一樣（同一個 checkpoint 換 server seed 自己也差 2 列），跟第 1 步的只有 109 列一樣。所以外部評測評的是最後一步的權重。
 
 ## 第四包：環境回饋 GRPO 的 smoke
 
