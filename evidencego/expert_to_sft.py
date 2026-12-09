@@ -123,9 +123,12 @@ def conversation_is_valid(messages: list[dict[str, Any]]) -> bool:
 
 
 def render_qwen3(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | tuple[dict[str, Any], ...] = ()) -> str:
-    """照 Halo 的 qwen3-native.jinja 渲染這裡會出現的訊息形狀，用來估 token 數（不是給訓練用）。"""
+    """照釘住的 qwen3-instruct-2507 模板渲染這裡會出現的訊息形狀，用來估 token 數（不是給訓練用）。
+
+    跟釘住的模板逐位元組對齊：任何 assistant 輪都不加 think 區塊（WP17 的根因修正）；
+    evidencego_tests/test_chat_template.py 的黃金檔會逐位元組驗證。
+    """
     rendered: list[str] = []
-    last_query = max((index for index, message in enumerate(messages) if message["role"] == "user"), default=0)
     for index, message in enumerate(messages):
         role, content = message["role"], message.get("content") or ""
         if role == "system":
@@ -139,11 +142,7 @@ def render_qwen3(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | t
         elif role == "user":
             rendered.append(f"<|im_start|>user\n{content}<|im_end|>\n")
         elif role == "assistant":
-            head = (
-                "<|im_start|>assistant\n<think>\n\n</think>\n\n"
-                if index > last_query and index == len(messages) - 1
-                else "<|im_start|>assistant\n"
-            )
+            head = "<|im_start|>assistant\n"
             body = content
             for position, call in enumerate(message.get("tool_calls") or ()):
                 body += "\n" if (position == 0 and content) or position else ""

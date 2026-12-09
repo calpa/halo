@@ -71,9 +71,10 @@ def test_render_qwen3_renders_every_turn(pool):
         '<tool_call>\n{"name": "',
         "<tool_response>\n",
         "<|im_end|>\n",
-        "<think>\n\n</think>\n\n",
     ):
         assert piece in text, piece
+    # WP19：釘住的 qwen3-instruct-2507 模板沒有 think 邏輯，任何 assistant 輪都不加空 think 區塊
+    assert "<think>" not in text
     assert text.count('<tool_call>\n{"name": "') == len(run["turns"])
     assert text.count("<tool_response>\n") == len(run["turns"]) - 1  # finish 的結果不留
     bare = expert_to_sft.render_qwen3(expert_to_sft.conversation(run, None), ())

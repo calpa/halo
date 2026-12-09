@@ -13,7 +13,7 @@ assistant_message_template: "<|im_start|>assistant\n"
 test_size: 0.01
 
 # --- Tokens & chat template ---
-chat_template: jinja-templates/qwen3/qwen3-native.jinja
+chat_template: evidencego/chat_templates/qwen3-instruct-2507.jinja
 force_chat_template: true
 
 # --- LoRA ---

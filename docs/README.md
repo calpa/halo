@@ -6,7 +6,7 @@ Training AI agents to act on evidence, not assumptions：用 Halo 做後訓練�
 
 ## 沙盒（v1）怎麼跑
 
-純 Python 套件，只用標準庫（Python 3.12 以上），測試用 pytest。沒有 Halo 也跑得動：有 Halo 的時候 `evidencego/env.py` 直接用 Halo 的 `EnvironmentBase` 跟 `NativeToolUseEnvironment`，沒有的時候用同名的 `evidencego/halo_stub.py`。環境變數 `EVIDENCEGO_HALO=stub` 可以強制用 stub。對著 stub、測試集由 `EVIDENCEGO_TEST_DATA` 指向 repo 外重建檔：2026-12-09 晚實跑是 97 過、2 跳過；`tests/cpu/test_traj_pack.py` 是 13 過。不帶 `EVIDENCEGO_TEST_DATA` 會變成 88 過、11 跳過（跟評測、測試集有關的測試被跳過，不是通過）；`EVIDENCEGO_TEST_DATA` 指到不存在或內容不對的檔會直接失敗，另設 `EVIDENCEGO_TEST_DATA_REQUIRED=1` 可以讓「兩邊都找不到測試集」也算失敗（提交前的檢查用）。對著真的 Halo 也可以跑：2026-12-09 在 Hugging Face Jobs 的 `whitecircle/halo:hopper-1.3.0` 映像檔裡，先產生訓練集再跑是 49 過（13.5 秒）。第一次跑是 5 個失敗，原因是 `EvidenceGoEnvironment` 的 `_episode` 跟 Halo 基底的同名方法撞名（基底的是 `_episode(episode_id) -> Trajectory`，`_begin_step` 會呼叫），已經改名成 `_evidencego_episode`；在 Halo 的 repo 裡跑單元測試要設 `EVIDENCEGO_HALO=stub`，不然 `evidencego.env` 會去 import 需要 torch 的 Halo 而失敗。
+純 Python 套件，只用標準庫（Python 3.12 以上），測試用 pytest。沒有 Halo 也跑得動：有 Halo 的時候 `evidencego/env.py` 直接用 Halo 的 `EnvironmentBase` 跟 `NativeToolUseEnvironment`，沒有的時候用同名的 `evidencego/halo_stub.py`。環境變數 `EVIDENCEGO_HALO=stub` 可以強制用 stub。對著 stub、測試集由 `EVIDENCEGO_TEST_DATA` 指向 repo 外重建檔：2026-12-09 晚實跑是 102 過、3 跳過；`tests/cpu/test_traj_pack.py` 是 13 過。不帶 `EVIDENCEGO_TEST_DATA` 會變成 88 過、11 跳過（跟評測、測試集有關的測試被跳過，不是通過）；`EVIDENCEGO_TEST_DATA` 指到不存在或內容不對的檔會直接失敗，另設 `EVIDENCEGO_TEST_DATA_REQUIRED=1` 可以讓「兩邊都找不到測試集」也算失敗（提交前的檢查用）。對著真的 Halo 也可以跑：2026-12-09 在 Hugging Face Jobs 的 `whitecircle/halo:hopper-1.3.0` 映像檔裡，先產生訓練集再跑是 49 過（13.5 秒）。第一次跑是 5 個失敗，原因是 `EvidenceGoEnvironment` 的 `_episode` 跟 Halo 基底的同名方法撞名（基底的是 `_episode(episode_id) -> Trajectory`，`_begin_step` 會呼叫），已經改名成 `_evidencego_episode`；在 Halo 的 repo 裡跑單元測試要設 `EVIDENCEGO_HALO=stub`，不然 `evidencego.env` 會去 import 需要 torch 的 Halo 而失敗。
 
 ```
 pytest -q evidencego_tests                                                 # 測試；設定在 evidencego_tests/pytest.ini
@@ -26,6 +26,10 @@ python3 -m evidencego.generate --families all --n 300 --seed 20261208 --split te
 ```
 
 重建檔是 300 列、1,639,086 bytes，sha256 `817896827b083fd8329f6d3db1a8734e076deca0559d6b0ce67a1e237f105c89`。訓練集 13.8 MB 也不進 repo，用上面的指令產生。兩個產生指令預設會更新輸出目錄的 `manifest.json`；不想動它就加 `--no-manifest`。
+
+## 對話模板（釘住一份，全 arm 共用）
+
+SFT 跟所有評測 arm（E0、E1、E2、E3）都用同一份對話模板：`evidencego/chat_templates/qwen3-instruct-2507.jinja`，從 `Qwen/Qwen3-4B-Instruct-2507` 的 `tokenizer_config.json` 的 `chat_template` 逐位元組取出，sha256 `64f85b198065d0fba2a81f37e10ed68161ce2c19a754c7100e67e0ca2ee9c326`（`evidencego/chat_template.py` 有常數跟讀取函式，`evidencego_tests/test_chat_template.py` 鎖死）。為什麼要釘：Qwen3 的 native 模板會給「對話最後一則 assistant」加上空的 `<think>\n\n</think>\n\n` 開頭，其他輪沒有；訓練文字的最後一輪永遠是 finish，於是模型學到的 finish 以那個空 think 區塊為條件，而評測時 vLLM 每一輪的生成提示都是裸的 `<|im_start|>assistant\n`——到了該收尾的輪模型停不下來（WP17 的調查）。這一份模板沒有 think 邏輯，訓練文字裡每一則 assistant 的開頭跟評測的生成提示逐位元組相同。評測的 vLLM server 要帶 `--chat-template evidencego/chat_templates/qwen3-instruct-2507.jinja`；`evidencego/configs/sft-lora.yaml` 的 `chat_template` 指同一份，`force_chat_template: true` 讓訓練、merge 出來的權重目錄、跟原始模型的 tokenizer 預設三者本來就是同一份模板。
 
 | 檔案 | 做什麼 |
 |---|---|
