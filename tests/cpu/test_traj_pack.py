@@ -94,3 +94,21 @@ def test_cli_returns_zero_for_clean_verification(tmp_path):
     assert traj_pack.main([str(source), "--out", str(output)]) == 0
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["verification"]["total_hits"] == 0
+
+
+def test_same_source_packages_to_the_same_sha256_twice(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    write_synthetic_session(source)
+    long_name = "nested-" + "a" * 110
+    (source / long_name).write_text("long-name member", encoding="utf-8")
+
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    traj_pack.pack_trajectories(source, first)
+    traj_pack.pack_trajectories(source, second)
+
+    first_archive = first / "trajectories.tar.gz"
+    second_archive = second / "trajectories.tar.gz"
+    assert traj_pack.sha256_path(first_archive) == traj_pack.sha256_path(second_archive)
+    assert first_archive.read_bytes() == second_archive.read_bytes()

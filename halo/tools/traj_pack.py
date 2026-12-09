@@ -259,25 +259,40 @@ def copy_redacted(files: list[SourceFile], staging: Path) -> tuple[Counter[str],
     return totals, {kind: sorted(set(paths)) for kind, paths in by_kind.items()}, sorted(validated)
 
 
-def clean_tar_info(info: tarfile.TarInfo) -> tarfile.TarInfo:
-    info.uid = info.gid = 0
-    info.uname = info.gname = ""
-    info.mtime = 0
-    return info
-
-
 def create_archive(staging: Path, archive: Path) -> None:
-    """Write a deterministic gzip tar whose top-level member is trajectories/."""
+    """Write a deterministic gzip tar whose top-level member is trajectories/.
+
+    Entries are sorted by archive name and written from explicit TarInfo objects, so filesystem ordering, file
+    ownership, permission bits, mtimes and tar implementations cannot leak run-dependent metadata into the archive.
+    """
     root = staging / "trajectories"
-    paths = [root, *sorted(root.rglob("*"))]
+    entries = [("trajectories", root)]
+    entries.extend(
+        sorted([((Path("trajectories") / path.relative_to(root)).as_posix(), path) for path in root.rglob("*")])
+    )
     with (
         archive.open("wb") as raw,
-        gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed,
-        tarfile.open(fileobj=compressed, mode="w") as tar,
+        gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=9, mtime=0) as compressed,
+        tarfile.open(fileobj=compressed, mode="w", format=tarfile.GNU_FORMAT) as tar,
     ):
-        for path in paths:
-            arcname = Path("trajectories") if path == root else Path("trajectories") / path.relative_to(root)
-            tar.add(path, arcname=arcname.as_posix(), recursive=False, filter=clean_tar_info)
+        for arcname, path in entries:
+            info = tarfile.TarInfo(arcname)
+            info.mtime = 0
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            if path.is_dir():
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o755
+                info.size = 0
+                tar.addfile(info)
+            elif path.is_file():
+                info.type = tarfile.REGTYPE
+                info.mode = 0o644
+                info.size = path.stat().st_size
+                with path.open("rb") as handle:
+                    tar.addfile(info, handle)
+            else:
+                raise ValueError(f"staging member {path} is neither a regular file nor a directory")
 
 
 def archive_members(archive: Path) -> list[dict[str, Any]]:
