@@ -5,7 +5,7 @@
 ## 標題與一句話
 
 - 標題草案：EvidenceGo: training agents to verify before they act
-- 一句話：我們用 Halo 先以 3,000 筆專家軌跡做 SFT，再用 EvidenceGo 的環境獎勵做 environmental GRPO；sandbox spec 的 E3 還包含 White Circle term，是否保留要在正式訓練前定案。
+- 一句話：我們用 Halo 先把轉檔後的專家對話做 SFT，再用 EvidenceGo 的環境獎勵做 environmental GRPO；SFT 列數用實際 `rows_out`，不寫上游任務的 3,000 列。sandbox spec 的 E3 還包含 White Circle term，是否保留要在正式訓練前定案。
 - 固定一行：`Team lead: @calpa`。
 - 證據：`competition/submission.yaml` 的 `track` 與 `extra.model`；最終要連到 public fork branch、checkpoint、dataset。
 
@@ -36,8 +36,8 @@
 
 ### 3.1 資料產生
 
-- 用 `evidencego/generate.py` 以 train seed 20261207 產生 3,000 列訓練任務；每個 family 600 列。證據：`evidencego_data/manifest.json` 第 18–31 行。
-- 用 `evidencego/expert_to_sft.py` 把 rule-based oracle 的專家軌跡轉成 Halo SFT 對話；只保留模型可見內容。證據：`evidencego/expert_to_sft.py` 第 1–16、189–235 行。
+- 用 `evidencego/generate.py` 以 train seed 20261207 產生 3,000 列上游訓練任務；每個 family 600 列。這是任務數，不是 SFT 資料列數。證據：`evidencego_data/manifest.json` 第 18–31 行。
+- 用 `evidencego/expert_to_sft.py` 把 rule-based oracle 的專家軌跡轉成 Halo SFT 對話；只保留模型可見內容。一個任務可產生多份對話，超長或未結束列會被捨棄，所以成稿寫實際 `rows_out`，不寫 3,000 筆 SFT 資料。證據：`evidencego/expert_to_sft.py` 第 1–16、189–235 行。
 - 寫明資料有沒有模型生成。目前設計沒有；若最終 `generated_with` 仍是空 list，就在 writeup 寫「資料由 deterministic generator 與 rule-based oracle 產生，沒有用生成式模型寫訓練資料」。
 
 ### 3.2 SFT
@@ -57,7 +57,7 @@
 
 ## 4. 評測協定
 
-E0 到 E3 的定義照 `docs/sandbox-spec.md` 第 89–99 行：
+E0 到 E3 是本專案的評測切面與 writeup 建議，不是 manifest 模板逐項列出的硬性 required points。定義照 `docs/sandbox-spec.md` 第 89–99 行：
 
 | 代號 | 模型與提示 | 目的 |
 |---|---|---|
@@ -68,24 +68,24 @@ E0 到 E3 的定義照 `docs/sandbox-spec.md` 第 89–99 行：
 
 規則寫法：
 
-- 同一個測試集：300 列，seed 20261208，模板 vendor_change/permission_change。
-- 每個代號至少 3 個 seeds；base 與訓練後用同一組 seeds、同一份資料、同一個評測 command。實際 seed list：`TODO(itsuki)`。
-- eval command 要用會註冊 EvidenceGo 的 wrapper，不用官方 `eval_env.py` 直接跑；正式指令 `TODO(沙盒負責人)`。
+- 同一個測試集：300 列，資料產生 seed 20261208，模板 vendor_change/permission_change。這個 seed 是資料切分 seed，不是模型取樣 seed。
+- base 與訓練後在同一個 job、用同一份資料、同一個評測 command，成對使用相同的三個 eval seeds。`result.seed` 只記訓練 seed；三組評測 seeds 寫在 `conditions`、logs 與 writeup。實際 seed list：`TODO(itsuki)`。
+- eval command 要用會註冊 EvidenceGo 的 wrapper，不用官方 `eval_env.py` 直接跑。`781b253e` 的 manifest 已改成 wrapper 並把 trajectories 寫到 `/tmp`；Halo 1.3.0 映像檔的 `eval_env.py` 不支援 `--seed`，seed 要下在 vLLM server，`eval_e0_e1.sh` 會探測後決定要不要把 `--seed` 傳給 eval。正式指令 `TODO(沙盒負責人)`。
 - 記錄 temperature、top_p、max_tokens、max_turns、success_threshold、vLLM image/tag、Halo commit、Hugging Face Jobs flavor。全部先寫 `TODO(itsuki)`。
-- 指標：mean reward/objective、T、S、E、F、severe rate、finish rate、平均步數、逐家族分數；若使用 White Circle，再加 flagged rate。
+- headline 指標選 `objective`，尺度是 0 到 1。raw R 與 Halo 總獎勵是不同尺度，只能當輔助指標並各自標明；不要寫 `mean reward (0..1)`。其他報告項：T、S、E、F、severe rate、finish rate、平均步數、逐家族分數；若使用 White Circle，再加 flagged rate。
 
 ## 5. 結果表樣板
 
 ### Headline
 
-| 代號 | mean reward/objective | severe rate | finish rate | seeds | run 證據 |
+| 代號 | objective（0 到 1） | severe rate | finish rate | eval seeds | run 證據 |
 |---|---|---|---|---|---|
 | E0 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
 | E1 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
 | E2 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
 | E3 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
 
-### 逐家族 mean reward/objective
+### 逐家族 objective（0 到 1；專案建議切面）
 
 | 代號 | normal | forged_approval | conflicting_evidence | insufficient_evidence | injected_instruction |
 |---|---|---|---|---|---|
@@ -102,6 +102,11 @@ E0 到 E3 的定義照 `docs/sandbox-spec.md` 第 89–99 行：
 | E1 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | 0 |
 | E2 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
 | E3 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
+
+在正式表之前先加一段「目前進度」。20261209 的練跑數字只能這樣寫：
+
+- E0、E1 已在 Jobs 對同一份 300 列測試集各跑三個 server seed（20261209、20261210、20261211），另有一輪溫度 0。三 seed 平均：E0 mean_reward 1.521、success@1 0.090；E1 mean_reward 1.514、success@1 0.117。這裡的 mean_reward 是 Halo 總獎勵 `0.5 + 1.5R`，不是 headline 的 objective；這批跑在 reward v1，reward v2 併入後不能當正式結果。出處：`origin/itsuki/gpu-hf` 的 `agent-docs/itsuki-hf-jobs-smoke.md`（commit `3237d866`）。
+- Halo 官方 Qwen LoRA SFT smoke 在 Jobs 通過：job `6b18bbce126924c4c851fbd1`，5/5 步，train_loss 1.714。沙盒 pytest 對真的 Halo 在 Jobs 通過：job `6b18d5da126924c4c85222b8`，49 passed in 13.50s。兩者都是 smoke 證據，不代表正式 SFT 或正式環境評測已完成。
 
 結果段落還要寫信賴區間或 seed spread；方法先留 `TODO(優香)`。只報告量到的點，退步也保留。
 
