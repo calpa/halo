@@ -1,0 +1,80 @@
+# Environmental GRPO（環境回饋）的 smoke：在 Hugging Face Jobs 上載得起來、跑完 3 步就好。
+# 從 evidencego/configs/grpo.yaml 改，只動 Jobs 需要跟減重的地方：
+#   - dataset 指到 job 裡產生的訓練集（/workspace/evidencego_data/train.jsonl），不是 Modal 的 /mnt/halo/data/…
+#   - 3 步、不暖身、固定學習率、不評測、不存檔；每回合的生成上限先降到 1024，看工具呼叫跟 finish 會不會被截斷
+#
+# trainer job（Halo 映像檔，從 /workspace，PYTHONPATH=/workspace；不能用內建的 halo launch，它不會註冊 evidencego）：
+#   python -m evidencego.generate --families all --n 3000 --seed 20261207 --out evidencego_data/train.jsonl --no-manifest
+#   torchrun --nproc_per_node=1 scripts/training/grpo/environmental_evidencego.py evidencego/configs/grpo-hf-jobs-smoke.yaml \
+#     --rollout_server_url="http://${HF_NETWORK_GROUP_PREFIX}vllm:8000"
+# server job（vLLM 映像檔、同一個 network group、別名 vllm）：
+#   vllm serve Qwen/Qwen3-4B-Instruct-2507 --port 8000 --dtype auto --enable-auto-tool-choice --tool-call-parser hermes \
+#     --weight-transfer-config '{"backend":"nccl"}' --return-tokens-as-token-ids --logprobs-mode processed_logprobs \
+#     --enable-prefix-caching
+#
+# 沒有 White Circle 的 reward term（environment_id 還沒有），所以這是「環境回饋的 GRPO」，不是規格裡的 E3。
+
+# --- Model ---
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+attn_implementation: flash_attention_2
+
+# --- Environment ---
+environment_type: evidencego
+max_turns: 12
+environment_kwargs:
+  tool_success_reward: 0.0
+  tool_error_penalty: 0.0
+
+# --- Rewards ---
+rewards:
+- source: environment
+
+# --- Ray Workers ---
+rollout_actor_budget: 64
+
+# --- Rollout Generation ---
+rollout_temperature: 0.7
+rollout_max_tokens: 1024
+
+# --- Dataset ---
+dataset:
+- /workspace/evidencego_data/train.jsonl
+test_size: 0.05
+context_fields:
+- answer
+- family
+
+# --- Sequence Lengths ---
+max_prompt_length: null
+
+# --- GRPO ---
+num_generations: 4
+beta: 0.01
+num_iterations: 1
+epsilon: 0.2
+scale_rewards: batch
+
+# --- Training ---
+per_device_train_batch_size: 2
+per_device_eval_batch_size: 4
+gradient_accumulation_steps: 8
+max_steps: 3
+learning_rate: 5.0e-06
+lr_scheduler_type: constant
+warmup_steps: 0
+
+# --- Optimization ---
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+# --- Output ---
+output_dir: /tmp/evidencego-grpo-smoke
+eval_strategy: "no"
+save_strategy: "no"
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+log_completions: true
+num_completions_to_print: 3
