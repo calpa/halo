@@ -13,6 +13,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -25,6 +26,8 @@ from typing import Any
 
 REDACTED = "[REDACTED]"
 SENSITIVE_ASSIGNMENT_KEY_RE = re.compile(r"(?i)^(?:token|access_token|api[_-]?key)$")
+EXTERNAL_SCAN_TIMEOUT = 120
+REQUIRE_EXTERNAL_SCAN_ENV = "TRAJ_PACK_REQUIRE_EXTERNAL_SCAN"
 
 
 @dataclass(frozen=True)
@@ -140,6 +143,42 @@ def encode_text(text: str) -> bytes:
     return text.encode("utf-8", errors="surrogateescape")
 
 
+def scan_path_segments(path_text: str) -> Counter[str]:
+    """Count detector hits in each segment of a relative or absolute path, so names cannot carry secrets."""
+    counts: Counter[str] = Counter()
+    for segment in path_text.replace("\\", "/").split("/"):
+        counts.update(scan_text(segment))
+    return counts
+
+
+def require_clean_path(path_text: str, what: str) -> None:
+    """Refuse a file or directory name that matches a secret pattern. Only the redacted form is ever shown."""
+    hits = scan_path_segments(path_text)
+    if any(hits.values()):
+        kinds = ",".join(sorted(kind for kind, count in hits.items() if count))
+        raise ValueError(f"{what} {redact_text(path_text)} matches secret pattern(s) {kinds}; refusing to package")
+
+
+def scan_manifest_strings(manifest: dict[str, Any]) -> Counter[str]:
+    """Rescan every string in the manifest before it is written, except sha256 digests (hex hashes, not secrets)."""
+    totals: Counter[str] = Counter()
+
+    def walk(value: Any, key: str | None = None) -> None:
+        if isinstance(value, str):
+            if key == "sha256":
+                return
+            totals.update(scan_path_segments(value))
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+        elif isinstance(value, dict):
+            for inner_key, item in value.items():
+                walk(item, str(inner_key))
+
+    walk(manifest)
+    return totals
+
+
 def scan_files(files: list[SourceFile]) -> tuple[Counter[str], dict[str, list[str]]]:
     totals: Counter[str] = Counter()
     by_kind: dict[str, list[str]] = defaultdict(list)
@@ -188,8 +227,12 @@ def redact_structured(text: str, path: Path) -> str | None:
     """Return canonical redacted JSON/JSONL, or None for a file that is not structured by suffix."""
     suffixes = "".join(path.suffixes)
     if suffixes.endswith(".jsonl"):
+        rows = text.split("\n")
+        trailing_newline = text.endswith("\n")
+        if trailing_newline:
+            rows.pop()
         lines = []
-        for line_number, line in enumerate(text.splitlines(), 1):
+        for line_number, line in enumerate(rows, 1):
             if not line.strip():
                 lines.append(line)
                 continue
@@ -198,7 +241,7 @@ def redact_structured(text: str, path: Path) -> str | None:
             except json.JSONDecodeError as error:
                 raise ValueError(f"{path} line {line_number} is not parseable JSONL before redaction") from error
             lines.append(json.dumps(redact_json_value(value), ensure_ascii=False, separators=(",", ":")))
-        return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+        return "\n".join(lines) + ("\n" if trailing_newline else "")
     if suffixes.endswith(".json"):
         try:
             value = json.loads(text)
@@ -212,7 +255,7 @@ def validate_structured(path: Path, text: str) -> None:
     """Require .json and .jsonl files to remain parseable after redaction; errors carry no file content."""
     suffixes = "".join(path.suffixes)
     if suffixes.endswith(".jsonl"):
-        for line_number, line in enumerate(text.splitlines(), 1):
+        for line_number, line in enumerate(text.split("\n"), 1):
             if line.strip():
                 try:
                     json.loads(line)
@@ -329,11 +372,16 @@ def extension_stats(files: list[SourceFile]) -> dict[str, dict[str, int]]:
 
 
 def external_scan(path: Path) -> dict[str, Any]:
-    """Use a preinstalled trufflehog when present. Never copy its raw output into the manifest."""
+    """Use a preinstalled trufflehog when present. Never copy its raw output into the manifest.
+
+    Three statuses: ``ran`` (exit code 0 with parseable JSON-lines output), ``unavailable`` (no executable on
+    PATH) and ``failed`` (timeout, nonzero exit or unparseable output). A failure means the scan did not happen,
+    so it must never read as a pass.
+    """
     executable = shutil.which("trufflehog")
     if executable is None:
         return {
-            "status": "skipped",
+            "status": "unavailable",
             "reason": "no preinstalled trufflehog executable; uvx was not used because it may download a package",
         }
     try:
@@ -342,15 +390,42 @@ def external_scan(path: Path) -> dict[str, Any]:
             check=False,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=EXTERNAL_SCAN_TIMEOUT,
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return {"status": "skipped", "reason": f"trufflehog did not run: {type(error).__name__}"}
-    findings = sum(1 for line in completed.stdout.splitlines() if line.strip())
-    result: dict[str, Any] = {"status": "ran", "findings": findings, "exit_code": completed.returncode}
+    except subprocess.TimeoutExpired:
+        return {"status": "failed", "reason": f"trufflehog timed out after {EXTERNAL_SCAN_TIMEOUT} seconds"}
+    except OSError as error:
+        return {"status": "failed", "reason": f"trufflehog did not run: {type(error).__name__}"}
     if completed.returncode:
-        result["note"] = "nonzero exit; stderr was captured and intentionally not copied"
-    return result
+        return {
+            "status": "failed",
+            "reason": f"trufflehog exited with code {completed.returncode}; stderr was captured and intentionally not copied",
+            "exit_code": completed.returncode,
+        }
+    findings = 0
+    for line in completed.stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            json.loads(line)
+        except json.JSONDecodeError:
+            return {"status": "failed", "reason": "trufflehog output was not parseable as JSON lines", "exit_code": 0}
+        findings += 1
+    return {"status": "ran", "findings": findings, "exit_code": 0}
+
+
+def external_scan_ok(scan: dict[str, Any]) -> bool:
+    """Whether the external scan result may count toward a zero exit code.
+
+    ``unavailable`` is non-fatal by default, but setting TRAJ_PACK_REQUIRE_EXTERNAL_SCAN=1 makes it fatal, for
+    the final pre-submission packaging run.
+    """
+    status = scan["status"]
+    if status == "ran":
+        return scan.get("findings", 0) == 0
+    if status == "unavailable":
+        return os.environ.get(REQUIRE_EXTERNAL_SCAN_ENV) != "1"
+    return False
 
 
 def write_lines(lines: list[str]) -> None:
@@ -362,10 +437,15 @@ def pack_trajectories(source: Path, output: Path) -> dict[str, Any]:
     output = output.resolve()
     if not source.is_dir():
         raise ValueError(f"source directory {source} does not exist")
+    require_clean_path(str(output), "output path")
     require_empty_output(output)
     files, symlinks = inventory(source)
     if not files:
         raise ValueError(f"source directory {source} has no regular files")
+    for item in files:
+        require_clean_path(item.relative, "file name")
+    for symlink in symlinks:
+        require_clean_path(symlink, "symlink name")
 
     staging = output / "staging"
     initial_totals, initial_by_kind, validated = copy_redacted(files, staging)
@@ -373,6 +453,8 @@ def pack_trajectories(source: Path, output: Path) -> dict[str, Any]:
     archive = output / "trajectories.tar.gz"
     create_archive(staging, archive)
     members = archive_members(archive)
+    for member in members:
+        require_clean_path(member["name"], "archive member name")
     verify = output / "verify"
     extract_archive(archive, verify)
     verify_files, verify_symlinks = inventory(verify / "trajectories")
@@ -401,6 +483,10 @@ def pack_trajectories(source: Path, output: Path) -> dict[str, Any]:
             "total_hits": sum(verify_totals.values()),
         },
     }
+    manifest_hits = scan_manifest_strings(manifest)
+    if any(manifest_hits.values()):
+        kinds = ",".join(sorted(kind for kind, count in manifest_hits.items() if count))
+        raise ValueError(f"manifest text matches secret pattern(s) {kinds}; refusing to write it")
     (output / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return manifest
 
@@ -426,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
             f"manifest {args.out.resolve() / 'manifest.json'}",
         ]
     )
-    return 0 if verify_hits == 0 and manifest["external_scan"].get("findings", 0) == 0 else 2
+    return 0 if verify_hits == 0 and external_scan_ok(manifest["external_scan"]) else 2
 
 
 if __name__ == "__main__":

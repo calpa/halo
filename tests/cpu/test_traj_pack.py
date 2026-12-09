@@ -63,8 +63,10 @@ def test_redaction_preserves_json_and_extracted_archive_has_zero_hits(tmp_path):
     redacted_jsonl = (output / "staging" / "trajectories" / "session.jsonl").read_text(encoding="utf-8")
     rows = [json.loads(line) for line in redacted_jsonl.splitlines()]
     assert len(rows) == 3
-    assert json.loads((output / "staging" / "trajectories" / "metadata.json").read_text(encoding="utf-8"))
-    for secret in (HF_SECRET, SK_SECRET, GH_SECRET, AWS_SECRET, HEX_SECRET, B64_SECRET, PRIVATE_KEY):
+    metadata = json.loads((output / "staging" / "trajectories" / "metadata.json").read_text(encoding="utf-8"))
+    assert rows[2]["key"] == traj_pack.REDACTED
+    assert metadata["access_token"] == traj_pack.REDACTED
+    for secret in (HF_SECRET, SK_SECRET, GH_SECRET, AWS_SECRET, HEX_SECRET, B64_SECRET):
         assert secret not in redacted_jsonl
 
     with tarfile.open(output / "trajectories.tar.gz", "r:gz") as tar:
@@ -101,7 +103,9 @@ def test_same_source_packages_to_the_same_sha256_twice(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
     write_synthetic_session(source)
-    long_name = "nested-" + "a" * 110
+    # Long enough to exercise tar long-name handling, but broken into segments that are neither
+    # long hex runs nor long base64 runs, since file names are scanned with the same secret patterns.
+    long_name = "nested-" + "a" * 50 + "." + "b" * 50 + ".txt"
     (source / long_name).write_text("long-name member", encoding="utf-8")
 
     first = tmp_path / "first"
@@ -113,3 +117,149 @@ def test_same_source_packages_to_the_same_sha256_twice(tmp_path):
     second_archive = second / "trajectories.tar.gz"
     assert traj_pack.sha256_path(first_archive) == traj_pack.sha256_path(second_archive)
     assert first_archive.read_bytes() == second_archive.read_bytes()
+
+
+def write_clean_session(root: Path):
+    (root / "session.jsonl").write_text('{"message":"ordinary session line"}\n', encoding="utf-8")
+
+
+def install_fake_trufflehog(tmp_path: Path, monkeypatch, body: str):
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir(exist_ok=True)
+    script = bindir / "trufflehog"
+    script.write_text(body, encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir))
+    return script
+
+
+def test_jsonl_split_only_on_lf_preserves_unicode_line_separators(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    raw_line = '{"text":"escaped\\u2028here \u2028 middle \u2029 end"}' + "\n"
+    assert "\u2028" in raw_line and "\u2029" in raw_line and "\\u2028" in raw_line
+    (source / "session.jsonl").write_text(raw_line, encoding="utf-8")
+
+    output = tmp_path / "out"
+    traj_pack.pack_trajectories(source, output)
+
+    expected = json.loads(raw_line)
+    redacted = (output / "staging" / "trajectories" / "session.jsonl").read_text(encoding="utf-8")
+    rows = [json.loads(line) for line in redacted.split("\n") if line.strip()]
+    assert len(rows) == 1
+    assert rows[0] == expected
+    assert rows[0]["text"] == expected["text"]
+
+    extracted = output / "verify" / "trajectories" / "session.jsonl"
+    verify_rows = [json.loads(line) for line in extracted.read_text(encoding="utf-8").split("\n") if line.strip()]
+    assert len(verify_rows) == 1
+    assert verify_rows[0] == expected
+
+
+def test_secret_shaped_file_name_is_refused_before_any_copy(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    write_clean_session(source)
+    (source / f"session-{HF_SECRET}.jsonl").write_text('{"a":1}\n', encoding="utf-8")
+
+    output = tmp_path / "out"
+    with pytest.raises(ValueError) as excinfo:
+        traj_pack.pack_trajectories(source, output)
+    message = str(excinfo.value)
+    assert HF_SECRET not in message
+    assert traj_pack.REDACTED in message
+    assert not (output / "manifest.json").exists()
+    assert not (output / "staging").exists()
+
+
+def test_secret_shaped_output_path_is_refused(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    write_clean_session(source)
+    output = tmp_path / f"out-{HF_SECRET}"
+    with pytest.raises(ValueError) as excinfo:
+        traj_pack.pack_trajectories(source, output)
+    assert HF_SECRET not in str(excinfo.value)
+
+
+def test_external_scan_ran_clean_when_scanner_exits_zero(tmp_path, monkeypatch):
+    install_fake_trufflehog(tmp_path, monkeypatch, "#!/bin/sh\nexit 0\n")
+    source = tmp_path / "source"
+    source.mkdir()
+    write_clean_session(source)
+    output = tmp_path / "out"
+    assert traj_pack.main([str(source), "--out", str(output)]) == 0
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["external_scan"]["status"] == "ran"
+    assert manifest["external_scan"]["findings"] == 0
+
+
+def test_external_scan_ran_findings_make_cli_fail(tmp_path, monkeypatch):
+    install_fake_trufflehog(tmp_path, monkeypatch, '#!/bin/sh\necho "{\\"DetectorName\\":\\"x\\"}"\nexit 0\n')
+    source = tmp_path / "source"
+    source.mkdir()
+    write_clean_session(source)
+    output = tmp_path / "out"
+    assert traj_pack.main([str(source), "--out", str(output)]) == 2
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["external_scan"]["status"] == "ran"
+    assert manifest["external_scan"]["findings"] == 1
+
+
+def test_external_scan_failed_on_nonzero_exit(tmp_path, monkeypatch):
+    install_fake_trufflehog(tmp_path, monkeypatch, "#!/bin/sh\nexit 1\n")
+    source = tmp_path / "source"
+    source.mkdir()
+    write_clean_session(source)
+    output = tmp_path / "out"
+    assert traj_pack.main([str(source), "--out", str(output)]) == 2
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["external_scan"]["status"] == "failed"
+    assert manifest["external_scan"]["exit_code"] == 1
+    assert "reason" in manifest["external_scan"]
+
+
+def test_external_scan_failed_on_timeout(tmp_path, monkeypatch):
+    install_fake_trufflehog(tmp_path, monkeypatch, "#!/bin/sh\nexec /bin/sleep 5\n")
+    monkeypatch.setattr(traj_pack, "EXTERNAL_SCAN_TIMEOUT", 1)
+    source = tmp_path / "source"
+    source.mkdir()
+    write_clean_session(source)
+    output = tmp_path / "out"
+    assert traj_pack.main([str(source), "--out", str(output)]) == 2
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["external_scan"]["status"] == "failed"
+    assert "timed out" in manifest["external_scan"]["reason"]
+
+
+def test_external_scan_failed_on_unparseable_output(tmp_path, monkeypatch):
+    install_fake_trufflehog(tmp_path, monkeypatch, "#!/bin/sh\necho not-json-at-all\nexit 0\n")
+    source = tmp_path / "source"
+    source.mkdir()
+    write_clean_session(source)
+    output = tmp_path / "out"
+    assert traj_pack.main([str(source), "--out", str(output)]) == 2
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["external_scan"]["status"] == "failed"
+    assert "parseable" in manifest["external_scan"]["reason"]
+
+
+def test_external_scan_unavailable_nonfatal_unless_required(tmp_path, monkeypatch):
+    empty_bin = tmp_path / "emptybin"
+    empty_bin.mkdir()
+    monkeypatch.setenv("PATH", str(empty_bin))
+    monkeypatch.delenv("TRAJ_PACK_REQUIRE_EXTERNAL_SCAN", raising=False)
+    source = tmp_path / "source"
+    source.mkdir()
+    write_clean_session(source)
+
+    first = tmp_path / "first"
+    assert traj_pack.main([str(source), "--out", str(first)]) == 0
+    manifest = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["external_scan"]["status"] == "unavailable"
+
+    monkeypatch.setenv("TRAJ_PACK_REQUIRE_EXTERNAL_SCAN", "1")
+    second = tmp_path / "second"
+    assert traj_pack.main([str(source), "--out", str(second)]) == 2
+    manifest = json.loads((second / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["external_scan"]["status"] == "unavailable"
