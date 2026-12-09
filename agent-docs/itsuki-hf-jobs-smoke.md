@@ -147,6 +147,8 @@ hf jobs cancel <server 的 id>    # trainer 結束或失敗以後
 
 `evidencego/grpo_hf_job.sh` 產生訓練集、等 server 就緒，再用 `torchrun --nproc_per_node=1` 跑 `scripts/training/grpo/environmental_evidencego.py`，設定是 `evidencego/configs/grpo-hf-jobs-smoke.yaml`（3 步、每回合 1024 token、不存檔），帶 `--rollout_server_url`。不能用內建的 `halo launch grpo/environmental`，它不會註冊 `evidencego`。這是「環境回饋的 GRPO」，沒有 White Circle 的 term。luna 開跑前的審查在 kb 的 `yuuka/halo-grpo-preread-luna-20261209.md`。
 
+2026-12-09 跑通：server `6b18ddbb6c859043115341cb`、trainer `6b18ddbc6c859043115341cd`，12:48:58 送出、12:54 結束，兩個 job 各約 5 分鐘，0.86 美元。vLLM 105 秒就緒；權重同步每一步都做、結束時正常關閉，所以 HTTP 跟 NCCL（51216 埠）在 network group 裡是通的。3 步：第 1 步 loss 0、grad_norm 0、reward 1.95、組內標準差 0（零梯度的一輪）；第 2 步 loss −0.023、grad_norm 3.19、reward 1.692、組內標準差 0.143；第 3 步 loss 0.130、grad_norm 3.39、reward 1.635、組內標準差 0.097。train_runtime 104.7 秒、train_loss 0.0356、48 個 rollout、invalid_episode_frac 0。結束時有一行 asyncio 的 `Unclosed client session`，是關閉時的雜訊。
+
 ## 之後的順序（交接文件的第 3 點）
 
 - GRPO smoke 跑通以後：處理 luna 列的四個「結果會沒有意義」的點，再排正式跑。
