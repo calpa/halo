@@ -15,7 +15,8 @@
 #   EVAL_ROWS       列數，預設 300。      EVAL_BUDGET_S  牆鐘，預設 1320 秒（外層的硬殺是 27 分鐘）。
 #   EVAL_ATTENTION  先試這一種 attention（flash_attention_2 或 sdpa），不行再換；實際用到的寫進 limits.json 跟 protocol。
 #   EVAL_WORKERS / EVAL_BATCH / EVAL_SLOTS  沒給就照啟動時的顯示記憶體算（伺服器把選到的值印出來、寫進 limits.json）。
-#   EVAL_OUT        輸出目錄的根；每一輪開一個唯一的子目錄（run-時間-程序）。沒給照順序試 repo 底下、系統暫存。
+#   EVAL_OUT        輸出目錄的根；每一輪開一個唯一的子目錄（run-時間-亂數）。沒給就用系統暫存（$TMPDIR，沒有就是 /tmp）。
+                   不退到 repo 底下（規則：輸出要在 repo 以外）；兩個都不能寫才退出 1。
 # stdout 的第一行是給評審看的（幾列沒跑完、原因是什麼），接著是 halo 載自哪裡、總結的 JSON；評測自己的輸出都在那一輪
 # 目錄的 run.log。沒跑完的列不算失敗：退出碼是 0。評測自己沒跑完（非 0 退出）才退出 1。
 set -euo pipefail
@@ -38,9 +39,9 @@ else
   SEED_ARGS=()
 fi
 
-choose_root () {   # 印出選中的目錄跟它的來源；三個都不能寫回傳 1
+choose_root () {   # 印出選中的目錄跟它的來源；兩個都不能寫回傳 1
   local candidate path reason
-  for candidate in "${EVAL_OUT:-}（EVAL_OUT 指定的）" "$PWD/eval-output（repo 底下）" "${TMPDIR:-/tmp}/evidencego-judge（系統暫存）"; do
+  for candidate in "${EVAL_OUT:-}（EVAL_OUT 指定的）" "${TMPDIR:-/tmp}/evidencego-judge（系統暫存）"; do
     path="${candidate%（*}"
     reason="${candidate#*（}"
     reason="${reason%）}"
@@ -53,7 +54,7 @@ choose_root () {   # 印出選中的目錄跟它的來源；三個都不能寫�
   return 1
 }
 
-CHOSEN="$(choose_root)" || { echo "[judge] 輸出目錄三個都不能寫（EVAL_OUT、repo 底下、系統暫存）" >&2; exit 1; }
+CHOSEN="$(choose_root)" || { echo "[judge] 輸出目錄兩個都不能寫（EVAL_OUT 指定的、系統暫存）" >&2; exit 1; }
 RUN="$(mktemp -d "${CHOSEN%%|*}/run-$(date +%Y%m%d-%H%M%S)-XXXXXX")"   # 原子地建立：兩個容器共用同一個根目錄也不會撞
 exec 3>&1                                   # 3 是原本的 stdout：最後要給評審看的從這裡出去
 exec > "$RUN/run.log" 2>&1                 # 其餘的輸出都進 run.log
@@ -165,7 +166,11 @@ python -m evidencego.judge_summary "$STEM.jsonl" --budget-s "$BUDGET_S" --expect
   head -n 1 "$RUN/summary.txt"
   tail -n +2 "$RUN/summary.txt"
   echo "[judge] halo 載自 ${HALO_WHERE}；$SEED_NOTE"
-  grep -m1 '伺服器的上限' "$RUN/run.log" || echo "[judge] 用的是別人的端點（EVAL_BASE_URL），沒有我們的伺服器"
+  if [ -n "${EVAL_BASE_URL:-}" ]; then
+    echo "[judge] 用的是主辦的端點（${EVAL_BASE_URL}），經我們的轉送；這條路不定同時幾列"
+  else
+    grep -m1 '伺服器的上限' "$RUN/run.log" || echo "[judge] 伺服器沒有寫 limits.json，worker 數用預設的 32"
+  fi
   echo "[judge] 評測自己的輸出跟伺服器的 log 在 ${RUN}（run.log、server.log）"
 } >&3
 exit 0

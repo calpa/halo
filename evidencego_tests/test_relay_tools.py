@@ -656,6 +656,8 @@ def _dry_run(tmp_path: Path, name: str, **environment: str) -> subprocess.Comple
         "FAKE_SERVER_PY": str(fake_server),
         **environment,
     }
+    if env.get("EVAL_OUT") == "":  # EVAL_OUT="" 表示這一輪故意不給（評審跑的是不帶環境變數的指令）
+        del env["EVAL_OUT"]
     return subprocess.run(
         ["bash", "evidencego/eval_in_hopper.sh"], cwd=root, env=env, capture_output=True, text=True, timeout=120
     )
@@ -713,3 +715,14 @@ def test_eval_in_hopper_forwards_to_the_organizers_endpoint_with_the_seed_protoc
     )
     (log,) = list((tmp_path / "forward-out").glob("run-*/run.log"))
     assert "轉送：上游連得上" in log.read_text(encoding="utf-8")  # 兩種模式都先等伺服器就緒才放評測進去
+
+
+def test_eval_in_hopper_writes_outside_the_repo_when_eval_out_is_not_set(tmp_path: Path) -> None:
+    # 評審跑的是不帶環境變數的指令：輸出只能落在 EVAL_OUT 或系統暫存，不會長在 repo 裡（miku 1077）
+    done = _dry_run(tmp_path, "no-out", EVAL_OUT="", TMPDIR=str(tmp_path / "tmp"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not (tmp_path / "no-out" / "eval-output").exists()  # repo 的副本裡沒有長出 eval-output
+    (run,) = list((tmp_path / "tmp" / "evidencego-judge").glob("run-*"))  # 落在系統暫存底下
+    log = (run / "run.log").read_text(encoding="utf-8")
+    assert "系統暫存" in log and "repo 底下" not in log
+    assert (run / "summary.txt").is_file() and str(run) in done.stdout  # 摘要的最後一行告訴評審輸出在哪裡
