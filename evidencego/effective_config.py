@@ -6,7 +6,7 @@
 在 job 裡跑（Halo 的套件只在映像檔裡裝得起來）。grpo_hf_job.sh 在等 server 以前先跑它：腳本核模型名、列 checkpoint
 用的都是這一份，不是只有 yaml。會讓這支 wrapper 的檢查失準的覆蓋直接拒絕：
 dataset、test_size（這支 wrapper 只支援固定的資料跟切法）、model_name_or_path（KL 的參照，每一棒都要是同一個 E2）、
-output_dir、resume_from_checkpoint（用腳本的 --run-dir 跟 --resume-from 給）。
+output_dir。步數、存檔間隔、接棒的 checkpoint 由腳本給（--end-step、--resume-from），也不能從 `--` 以後的參數覆蓋。
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import argparse
 import json
 import sys
 
-PROTECTED = ("dataset", "test_size", "model_name_or_path", "output_dir", "resume_from_checkpoint")
+PROTECTED = ("dataset", "test_size", "model_name_or_path", "output_dir")
 SHOW = (
     "model_name_or_path",
     "model_name",

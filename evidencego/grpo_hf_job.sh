@@ -42,6 +42,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$END_STEP" ] || { echo "要給 --end-step（這一棒結束時的步數）" >&2; exit 2; }
+# -- 以後的參數是給 trainer 的額外設定；這幾個由腳本統一給，重複的鍵 Halo 的解析器會拒絕
+for arg in ${TRAIN_ARGS[@]+"${TRAIN_ARGS[@]}"}; do
+  case "$arg" in
+    --max_steps=*|--save_steps=*|--resume_from_checkpoint=*|--dataset=*|--test_size=*|--model_name_or_path=*|--output_dir=*)
+      echo "這個鍵由腳本給，不能放在 -- 以後：$arg" >&2; exit 2 ;;
+  esac
+done
 [ -z "$RESUME_FROM" ] || [ -n "$EXPECT_STEP" ] || { echo "--resume-from 要配 --expect-step" >&2; exit 2; }
 cd /workspace
 # 映像檔本來就有 PYTHONPATH=/workspace；在別的地方跑的時候，也讓 repo 根目錄 import 得到
