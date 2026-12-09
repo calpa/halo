@@ -19,6 +19,8 @@
 
 # --- Model ---
 model_name_or_path: /outputs/itsuki-e3/e2-qwen3-4b-merged-20261209
+# vLLM server 只認它自己的別名。不設 model_name 的時候，Halo 會把 model_name_or_path（這裡是本機路徑）當成請求的模型名，server 回 404
+model_name: Qwen/Qwen3-4B-Instruct-2507
 attn_implementation: flash_attention_2
 
 # --- Environment ---
