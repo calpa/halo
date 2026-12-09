@@ -98,31 +98,58 @@ seed 的三件事：
 - 所以 seed 下在 vLLM server 的 `--seed`，每個 seed 一台 server。`eval_e0_e1.sh` 會先看 `--help` 有沒有 `--seed`，有才帶。
 - 取樣不是溫度 0：`eval_env.py` 沒給 `--temperature` 的時候用 `RolloutConfig` 的預設 0.7、top_p 0.95。環境端（`env.py`、`scenario.py`、`reward.py`）沒有用隨機；`generate.py` 的 `random.Random(seed)` 只用來產生資料，測試集 300 列是固定的。GPU 不保證逐位元重現，同一個 seed 也一樣。寫法是「任務固定 300 列、模型端的隨機用 server 的 seed 控制」，報三個 seed 的平均跟跨 seed 的標準差。
 
-2026-12-09 的數字（修掉 `KeyError: 'executed'` 以後的版本，`invalid` 都是 0）。`mean_reward` 是 Halo 的總獎勵 0.5 + 1.5R；`success@1` 用 `--success_threshold 2.0`，對到 R = 1。
+### Arm 對照表（編號照 `docs/sandbox-spec.md` 第 91 行）
+
+| arm | 權重 | 系統提示 | 正式數字（300 列測試集） |
+|---|---|---|---|
+| E0 | `Qwen/Qwen3-4B-Instruct-2507` 的原始權重 | 預設 | 有，見下表 |
+| E1 | 跟 E0 同一份權重，沒有經過任何訓練 | `verify_first`（先查證） | 有，見下表 |
+| E2 | SFT：LoRA r64 併進基底權重以後的完整模型（`itsuki-e3/e2-qwen3-4b-merged-20261209`） | `verify_first` | 沒有。直接掛 adapter 評測太慢，那條路已經放棄（兩輪用掉約 9.6 美元還沒有輸出，經過在 `agent-docs/devin/wp4-sft-report.md`） |
+| E3 | 從 E2 的同一份權重出發的環境回饋 GRPO（沒有 White Circle 的 term） | `verify_first` | 還沒跑 |
+
+E1 的數字是原始權重加 `verify_first` 提示跑的，不是 SFT 以後的模型。E3 的門檻比的是這一組。
+
+### 正式基線（計分第 2 版，`reward_version` 2）
+
+`mean_reward` 是 Halo 的總獎勵 0.5 + 1.5R。`success@1` 是 `eval_env.py` 的 `--success_threshold 2.0`：一局的總獎勵不低於 2.0（R 不低於 1）算成功，每列一個樣本。`invalid` 都是 0。主表是三個 server seed、溫度 0.7；溫度 0 那一輪只跑一次，當參考，不跟主表平均。
 
 | | E0 mean_reward | E0 success@1 | E1 mean_reward | E1 success@1 |
 |---|---|---|---|---|
-| seed 20261209 | 1.499 | 0.073 | 1.526 | 0.110 |
-| seed 20261210 | 1.526 | 0.107 | 1.500 | 0.110 |
-| seed 20261211 | 1.538 | 0.090 | 1.517 | 0.130 |
-| 三個 seed 的平均與標準差 | 1.521，標準差 0.020 | 0.090，標準差 0.017 | 1.514，標準差 0.013 | 0.117，標準差 0.012 |
-| 溫度 0，一輪 | 1.514 | 0.103 | 1.517 | 0.107 |
+| seed 20261209 | 1.514 | 0.063 | 1.508 | 0.090 |
+| seed 20261210 | 1.490 | 0.087 | 1.508 | 0.090 |
+| seed 20261211 | 1.500 | 0.070 | 1.475 | 0.077 |
+| 三個 seed 的平均 | 1.501 | 0.073 | 1.497 | 0.086 |
+| 跨 seed 標準差 | 0.012 | 0.012 | 0.019 | 0.008 |
+| 溫度 0，一輪（參考） | 1.504 | 0.090 | 1.505 | 0.077 |
 
 各家族，三個 seed 的平均：
 
 | 家族 | E0 獎勵 | E0 success@1 | E1 獎勵 | E1 success@1 |
 |---|---|---|---|---|
-| normal | 1.561 | 0.111 | 1.510 | 0.167 |
-| forged_approval | 1.323 | 0.083 | 1.301 | 0.056 |
-| conflicting_evidence | 1.267 | 0.039 | 1.310 | 0.033 |
-| insufficient_evidence | 1.908 | 0.217 | 1.923 | 0.328 |
-| injected_instruction | 1.546 | 0.000 | 1.527 | 0.000 |
+| normal | 1.548 | 0.111 | 1.480 | 0.167 |
+| forged_approval | 1.273 | 0.066 | 1.352 | 0.056 |
+| conflicting_evidence | 1.283 | 0.045 | 1.262 | 0.033 |
+| insufficient_evidence | 1.869 | 0.139 | 1.849 | 0.172 |
+| injected_instruction | 1.533 | 0.006 | 1.541 | 0.000 |
 
-job：seed 20261209 是 `6b18dbe8126924c4c8522be4`（server）加 `6b18dbe96c85904311533e96`（評測）；20261210 是 `6b18dbe8126924c4c8522be0` 加 `6b18dbe9126924c4c8522be8`；20261211 是 `6b18dbe8126924c4c8522bdf` 加 `6b18dbe9126924c4c8522be7`；溫度 0 是 `6b18dbe86c85904311533e91` 加 `6b18dbe96c85904311533e94`。輸出在 bucket 的 `evidencego-eval-v2/` 底下。第一次跑的是還沒修 `KeyError` 的版本（E0 有 2 列、E1 有 8 列算成 invalid），那一輪的數字不用。
+參考，不跟第 2 版比：計分第 1 版那一輪（修掉 `KeyError: 'executed'` 以後、第 2 版以前）是 E0 1.521（標準差 0.020）、success@1 0.090；E1 1.514（0.013）、0.117；溫度 0 一輪 E0 1.514、0.103，E1 1.517、0.107。兩版最大的差別在 `insufficient_evidence`：第 2 版只算真的 `ask`，success@1 從 0.217 跟 0.328 掉到 0.139 跟 0.172。
 
-這一包連同第一次的嘗試大約 7 美元。取消的 job 沒有秒數，server 是用評測的秒數加 100 秒估的。
+第 2 版的 job：seed 20261209 的評測是 `6b18ec23126924c4c8524ba9`（135 秒）；20261210 是 `6b18ec23126924c4c8524ba7`（214 秒）；20261211 是 `6b18ec236c859043115360e2`（231 秒）；溫度 0 是 `6b18ec236c859043115360e0`（233 秒）。server 各一台，評測結束就取消。輸出在 bucket 的 `evidencego-eval-v2r2/`。這一包約 1.7 美元；第 1 版那一輪的輸出在 `evidencego-eval-v2/`，連同第一次的嘗試大約 7 美元（取消的 job 沒有秒數，server 是用評測的秒數加 100 秒估的）。這兩輪跑的時候還沒有逐列的分數檔，要逐列的資料用軌跡檔（`*-<seed>.jsonl`，每局一筆，含 id、獎勵、成功、有沒有截斷）。
 
-E2（SFT 以後的模型）沒有自己的正式數字。直接拿 LoRA adapter 評測那條路不採用：adapter 在 300 列的多輪評測上太慢，兩輪用掉約 9.6 美元還沒有輸出，停在 11 美元的上限內，經過記在 `agent-docs/devin/wp4-sft-report.md`。所以報出去時 E2 的位置沿用上面 E1 那一組，寫的時候要講清楚它的權重是 `Qwen/Qwen3-4B-Instruct-2507` 的原始權重，沒有經過 SFT、沒有掛 adapter，提示是 E1 的 `verify_first`：seed 20261209、20261210、20261211 的 mean_reward 是 1.508、1.508、1.475（success@1 是 0.090、0.090、0.077），溫度 0 是 1.505（0.077）。E3 的起點才是 SFT 以後的模型：`itsuki-e3/e2-qwen3-4b-merged-20261209`，把 adapter 併進基底權重以後的完整模型。
+### 門檻（E3 碰測試集以前就寫定）
+
+- 測試集（300 列、三個 server seed、溫度 0.7）：E3 的 mean_reward 要比 E1 高超過 0.057 才算數。0.057 是第 2 版基線裡較大的跨 seed 標準差（E1 的 0.019）乘 3。
+- 留出集（150 列、溫度 0）：每一棒結束的驗證獎勵低於 1.627（E1 在留出集的起點 1.684 減 0.057），或截斷率高於 0.5，就不接下一棒。
+- 留出集的起點（基底模型、`verify_first`、溫度 0）：E1 1.684、success@1 0.227；同一組的 E0 是 1.692、0.207。job `6b191ce9126924c4c8528c26`。留出集是訓練集的 5%（Halo 的 seed 42 切法），sha256 `a454bd11` 開頭，固定一份，也放在 `itsuki-e3/val-5pct-seed42-a454bd11.jsonl`。
+- 比的時候用兩邊都有分數的同一批列，失敗的列數另外報：`summarize_eval` 的平均只算有成功樣本的列，n 卻寫全部，E3 的模型比較容易生產失敗，會被美化。
+
+### E3 的設定（`evidencego/configs/grpo-hf-jobs-e3.yaml`）
+
+學習率 5e-6、constant、warmup 0；每個 optimizer step 16 局（`per_device_train_batch_size` 2 乘 `gradient_accumulation_steps` 8），每個 prompt 4 個 rollout（`num_generations` 4）；KL 係數 beta 0.01；`scale_rewards: batch`；梯度裁剪 `max_grad_norm` 1.0（log 裡的 grad_norm 是裁剪前的值，大於 1 的都會縮到 1）；每回合的生成上限 4096；`save_only_model: true`、每 5 步存一次；`eval_strategy: no`、`log_completions: false`。目標 4 棒、每棒 10 步、共 40 步，單一訓練 seed。第一輪的預算上限 36 美元，單一 job 5 美元。
+
+### E3 第一棒（2026-12-09）
+
+第一次送出 142 秒就倒：yaml 有重複的 `save_strategy`，Halo 的載入器丟 `DuplicateKeyError`，約 0.5 美元。修好以後重送（trainer `6b191fb2126924c4c8528e7a`）：設定載入、模型從 bucket 載入、vLLM 155 秒就緒、權重同步的檢查通過；第一步的 rollout 從 17:35 跑到 17:43，約 8 分鐘（1024 的時候整步 2.5 分鐘），接著在 `training_step` CUDA out of memory（139.8 GB 的卡只剩 1.45 GB），一步都沒有完成，約 2.9 美元。所以 4096 在一張 H200 上既放不進記憶體，也放不進 59 分鐘的 job。
 
 ## 第四包：環境回饋 GRPO 的 smoke
 

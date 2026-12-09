@@ -71,24 +71,36 @@ print(f"[eval] 測試集 {path}，sha256 {digest[:16]}")
 PY
 fi
 
-# 等 vLLM server 起來（下載 8 GB 的權重再載入要幾分鐘），最多等 15 分鐘
-VLLM="$VLLM" python - <<'PY'
+# 等 vLLM server 起來（下載 8 GB 的權重再載入要幾分鐘）：看時鐘，最多等 15 分鐘。
+# server 不認得請求的模型名就停，不要等到評測的時候每一局都回 404
+VLLM="$VLLM" MODEL="$MODEL" python - <<'PY'
+import json
 import os
 import time
 import urllib.request
 
 base = os.environ["VLLM"]
-for attempt in range(180):
+hostport = base.split("//")[-1]  # 失敗訊息只印 host 跟 port，不印整個 URL
+expect = os.environ["MODEL"]
+started = time.monotonic()
+deadline = started + 15 * 60
+last = None
+while time.monotonic() < deadline:
     try:
         with urllib.request.urlopen(base + "/v1/models", timeout=5) as response:
-            body = response.read().decode("utf-8")
-        print(f"[eval] vLLM 就緒，等了 {attempt * 5} 秒：{body[:200]}")
+            ids = [item["id"] for item in json.loads(response.read().decode("utf-8"))["data"]]
+        elapsed = time.monotonic() - started
+        if expect not in ids:
+            raise SystemExit(f"[eval] vLLM 就緒了（等了 {elapsed:.0f} 秒）但不認得模型 {expect!r}，它有：{ids}")
+        print(f"[eval] vLLM 就緒，等了 {elapsed:.0f} 秒，模型 {ids}", flush=True)
         break
-    except Exception as error:  # 還沒起來：連線被拒或逾時
+    except SystemExit:
+        raise
+    except Exception as error:  # 還沒起來：連線被拒、逾時，或還沒在講 JSON
         last = error
         time.sleep(5)
 else:
-    raise SystemExit(f"[eval] vLLM 15 分鐘內沒有就緒：{base}（最後的錯誤：{last}）")
+    raise SystemExit(f"[eval] vLLM 15 分鐘內沒有就緒：{hostport}（最後的錯誤：{last}）")
 PY
 
 # 映像檔本來就有 PYTHONPATH=/workspace；在別的地方跑的時候，也讓 repo 根目錄 import 得到（wrapper 會 import evidencego）
