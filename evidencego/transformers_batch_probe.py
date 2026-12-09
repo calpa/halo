@@ -61,6 +61,7 @@ def main() -> int:
     st.Deadline.__init__(engine, None, time.monotonic)
     engine.torch = torch
     engine.tokenizer = tokenizer
+    engine.model = model  # Engine.generate 讀這幾個
     engine.chunk = args.chunk
 
     def one_shot(prompt: str) -> str:
