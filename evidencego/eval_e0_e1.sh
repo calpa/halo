@@ -27,6 +27,7 @@ ARM=""
 PREFIX=""
 ONLY=both
 MAX_TOKENS=""
+OVERWRITE=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,6 +44,7 @@ while [ $# -gt 0 ]; do
     --prefix) PREFIX="$2"; shift ;;
     --only) ONLY="$2"; shift ;;
     --max-tokens) MAX_TOKENS="$2"; shift ;;
+    --overwrite) OVERWRITE=1 ;;
     *) echo "不認識的參數：$1" >&2; exit 2 ;;
   esac
   shift
@@ -184,6 +186,11 @@ run() {
   [ "$MAX_TOKENS_FLAG" = 1 ] && args+=(--max_tokens "$MAX_TOKENS")
   [ -z "$kwargs" ] || args+=(--env_kwargs "$kwargs")
   [ -z "$TEMPERATURE" ] || args+=(--temperature "$TEMPERATURE")
+  # 同名的輸出已經在的時候不覆蓋：2026-12-09 壞掉的 E2 的留出集就是這樣把 E0、E1 的起點蓋掉的
+  if [ "$OVERWRITE" != 1 ] && [ -e "$stem.jsonl" ]; then
+    echo "[eval] $stem.jsonl 已經在，不覆蓋（確定要換掉才加 --overwrite）" >&2
+    exit 1
+  fi
   echo "[eval] ===== $(basename "$stem") ====="
   python scripts/environments/inference/eval_evidencego.py "${args[@]}"
   python -m evidencego.row_scores "$stem.jsonl" "$stem-scores.jsonl"
