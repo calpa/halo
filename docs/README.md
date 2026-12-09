@@ -22,7 +22,7 @@ python -m evidencego.expert_to_sft evidencego_data/train.jsonl --out evidencego_
 `python -m evidencego.xxx` 也都可以寫成 `python evidencego/xxx.py`。測試集不在 git 裡；正式來源是 Hugging Face dataset `calpaliu/evidencego` 的固定 revision `ebaa943f5919f6d01e21a7de1c12df835133f686`（最終提交時公開）。本機或 job 裡用產生器重建到 repo 外，再設 `EVIDENCEGO_TEST_DATA`：
 
 ```
-python3 -m evidencego.generate --families all --n 300 --seed 20261208 --split test --out /tmp/wp14-test.jsonl --no-manifest
+python3 -m evidencego.generate --families all --n 300 --seed 20261208 --split test --out /tmp/evidencego-test.jsonl --no-manifest
 ```
 
 重建檔是 300 列、1,639,086 bytes，sha256 `817896827b083fd8329f6d3db1a8734e076deca0559d6b0ce67a1e237f105c89`。訓練集 13.8 MB 也不進 repo，用上面的指令產生。兩個產生指令預設會更新輸出目錄的 `manifest.json`；不想動它就加 `--no-manifest`。

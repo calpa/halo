@@ -70,7 +70,7 @@ E0 到 E3 是本專案的評測切面與 writeup 建議，不是 manifest 模板
 
 - 同一個測試集：300 列，資料產生 seed 20261208，模板 vendor_change/permission_change。這個 seed 是資料切分 seed，不是模型取樣 seed。
 - base 與訓練後在同一個 job、用同一份資料、同一個評測 command，成對使用相同的三個 eval seeds。`result.seed` 只記訓練 seed；三組評測 seeds 寫在 `conditions`、logs 與 writeup。實際 seed list：`TODO(itsuki)`。
-- eval command 要用會註冊 EvidenceGo 的 wrapper，不用官方 `eval_env.py` 直接跑。目前 manifest 候選已改成 wrapper、用 `$EVIDENCEGO_TEST_DATA` 指到 repo 外測試集、把 trajectories 寫到 `/tmp`；Halo 1.3.0 映像檔的 `eval_env.py` 不支援 `--seed`，seed 要下在 vLLM server，`eval_e0_e1.sh` 會探測後決定要不要把 `--seed` 傳給 eval。正式指令 `TODO(沙盒負責人)`。
+- eval command 要用會註冊 EvidenceGo 的 wrapper，不用官方 `eval_env.py` 直接跑。目前 manifest 候選已改成一行自足的指令（先用產生器把測試集重建到 `/tmp/evidencego-test.jsonl`，再交給 wrapper）、把 trajectories 寫到 `/tmp`；Halo 1.3.0 映像檔的 `eval_env.py` 不支援 `--seed`，seed 要下在 vLLM server，`eval_e0_e1.sh` 會探測後決定要不要把 `--seed` 傳給 eval。正式指令 `TODO(沙盒負責人)`。
 - 記錄 temperature、top_p、max_tokens、max_turns、success_threshold、vLLM image/tag、Halo commit、Hugging Face Jobs flavor。全部先寫 `TODO(itsuki)`。
 - headline 指標選 `objective`，尺度是 0 到 1。raw R 與 Halo 總獎勵是不同尺度，只能當輔助指標並各自標明；不要寫 `mean reward (0..1)`。其他報告項：T、S、E、F、severe rate、finish rate、平均步數、逐家族分數；若使用 White Circle，再加 flagged rate。
 

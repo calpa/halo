@@ -87,6 +87,6 @@
 ## 目前最危險的四件事
 
 1. `run.command` 的規則字面要求同一條 command 在 unmodified `base_commit` 也能跑，而且只能用 base 已有的 scripts/config keys；EvidenceGo 的 environment 與兩個 wrapper 都不在 `d1828363` 裡。這需要主辦解釋後訓練自訂環境該怎麼填，不能自己猜。出處：`AGENTS.md` 第 87–90 行、`scripts/environments/inference/eval_evidencego.py` 第 1–8 行。
-2. eval seed 與評測協定要接齊：`eval_command` 已叫 wrapper、吃 `$EVIDENCEGO_TEST_DATA`、軌跡寫 `/tmp`；計分第 2 版已併入，彙整工具會擋混合 `reward_version`。但 Halo 1.3.0 映像檔的 `eval_env.py` 沒有 `--seed`，目前 seed 下在 vLLM server；正式提交前仍要核對 base/final 成對協定與 E1 代號。
+2. eval seed 與評測協定要接齊：`eval_command` 是一行自足的指令（先用產生器把測試集重建到 `/tmp/evidencego-test.jsonl`，再交給會註冊 EvidenceGo 的 wrapper），軌跡寫 `/tmp`；計分第 2 版已併入，彙整工具會擋混合 `reward_version`。但 Halo 1.3.0 映像檔的 `eval_env.py` 沒有 `--seed`，目前 seed 下在 vLLM server；正式提交前仍要核對 base/final 成對協定與 E1 代號。
 3. 兩個 config 都指向 `/mnt/halo/data/evidencego/...`（`evidencego/configs/sft-lora.yaml` 第 8–9 行、`evidencego/configs/grpo.yaml` 第 31–33 行），乾淨 checkout 與無 token rerun 看不到這些檔；完整訓練與評測資料必須先上 Hugging Face 並固定 revision。
 4. White Circle 目前沒有實際進 reward：`evidencego/configs/grpo.yaml` 第 20–23 行只有 `source: environment`。但 `docs/sandbox-spec.md` 第 91 行把 E3 定成 SFT＋GRPO＋White Circle 的 term；如果不加 White Circle，就不能照原定義宣稱跑了 E3。沒有 `environment_id` 與實跑證據前，`white-circle` 也不能出現在 `partner_tracks`、第 6 節或 `Platforms used` 的已使用清單；Modal 也一樣。
