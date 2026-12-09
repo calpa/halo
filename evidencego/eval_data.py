@@ -11,9 +11,9 @@ import os
 from pathlib import Path
 
 HF_DATASET = "calpaliu/evidencego"
-HF_REVISION = "437c09dcd6fbdda6fe8786b0f2a7e2ea5bf565ad"
+HF_REVISION = "ebaa943f5919f6d01e21a7de1c12df835133f686"
 TEST_SHA256 = "817896827b083fd8329f6d3db1a8734e076deca0559d6b0ce67a1e237f105c89"
-REBUILD_COMMAND = "python -m evidencego.generate --families all --n 300 --seed 20261208 --out <路徑>"
+REBUILD_COMMAND = "python -m evidencego.generate --families all --n 300 --seed 20261208 --split test --out <路徑>"
 ENV_VAR = "EVIDENCEGO_TEST_DATA"
 
 

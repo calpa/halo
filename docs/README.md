@@ -14,7 +14,7 @@ uv run --with pytest pytest -q evidencego_tests                            # 沒
 python -m evidencego.generate --families all --n 3000 --seed 20261207 --out evidencego_data/train.jsonl   # 訓練集
 # 正式來源是 Hugging Face dataset calpaliu/evidencego 的固定 revision；
 # 本機備援可用下一行逐位元組重建，再設 EVIDENCEGO_TEST_DATA 指向輸出
-python -m evidencego.generate --families all --n 300 --seed 20261208 --out /tmp/evidencego-test.jsonl     # 測試集
+python -m evidencego.generate --families all --n 300 --seed 20261208 --split test --out /tmp/evidencego-test.jsonl     # 測試集
 EVIDENCEGO_TEST_DATA=/tmp/evidencego-test.jsonl python -m evidencego.evaluate --data /tmp/evidencego-test.jsonl  # 四個基線
 python -m evidencego.expert_to_sft evidencego_data/train.jsonl --out evidencego_data/sft.jsonl        # 專家軌跡轉 Halo SFT 的對話
 ```
@@ -31,7 +31,7 @@ python -m evidencego.expert_to_sft evidencego_data/train.jsonl --out evidencego_
 | `evidencego/evaluate.py` | 跑一組情境，每一個家族一行 |
 | `evidencego/expert_to_sft.py` | 專家軌跡轉 SFT 的對話 |
 | `evidencego/halo_stub.py` | 沒有 Halo 時的同名替身（形狀對著 Halo competition 分支 d1828363 的原始碼） |
-| `evidencego_data/` | `test.jsonl`（目前是進 repo 的過渡檔；正式來源是 Hugging Face dataset `calpaliu/evidencego` revision `437c09dcd6fbdda6fe8786b0f2a7e2ea5bf565ad`，產生器是驗證與備援）、`train.jsonl`（不進 repo，用產生器做）、`manifest.json`（兩個 split 的紀錄、外部來源跟 `eval_command`） |
+| `evidencego_data/` | `test.jsonl`（目前是進 repo 的過渡檔；正式來源是 Hugging Face dataset `calpaliu/evidencego` revision `ebaa943f5919f6d01e21a7de1c12df835133f686`，產生器是驗證與備援）、`train.jsonl`（不進 repo，用產生器做）、`manifest.json`（兩個 split 的紀錄、外部來源跟 `eval_command`） |
 | `docs/results.md` | 四個基線跑出來的數字 |
 
 ### 一列情境
