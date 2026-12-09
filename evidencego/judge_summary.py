@@ -53,7 +53,7 @@ def summarize(episodes: list[dict], budget_s: float | None, expected_rows: int |
     def reward_of(row: dict) -> float:  # 沒跑完的列照 WP15b 算
         return FAILED_ROW_REWARD if row.get("generation_error") or row.get("reward") is None else float(row["reward"])
 
-    # 平均的分母是計畫的列數：沒跑完的、沒有紀錄的都照 WP15b 算
+    # 平均的分母是計畫的列數：沒跑完的、沒有紀錄的都照 WP15b 算（R=0，表上 0.5）
     rewards = [reward_of(row) for row in episodes] + [FAILED_ROW_REWARD] * missing
     successes = [1.0 if row.get("success") and not row.get("generation_error") else 0.0 for row in episodes] + [
         0.0

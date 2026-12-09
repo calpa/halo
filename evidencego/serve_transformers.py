@@ -162,6 +162,32 @@ def sampling_key(body: dict) -> tuple:
     return tuple(sorted(sampling_kwargs([body]).items()))
 
 
+def sampling_problem(body: dict) -> str | None:
+    """請求的取樣參數不合法就回一句原因（這一筆回 400），不讓它進到湊批把 worker 弄死、全部變 503。"""
+    for key in ("temperature", "top_p", "min_p", "repetition_penalty", "top_k"):
+        value = body.get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            return f"{key} 要是數字，收到 {type(value).__name__}"
+    if body.get("temperature") is not None and body["temperature"] < 0:
+        return "temperature 不能是負的"
+    for key in ("top_p", "min_p"):
+        if body.get(key) is not None and not 0 <= body[key] <= 1:
+            return f"{key} 要在 0 到 1 之間"
+    if body.get("top_k") is not None and isinstance(body["top_k"], float) and not body["top_k"].is_integer():
+        return "top_k 要是整數"
+    if body.get("repetition_penalty") is not None and body["repetition_penalty"] <= 0:
+        return "repetition_penalty 要大於 0"
+    try:
+        cap = int(body.get("max_tokens") or 512)
+    except (TypeError, ValueError):
+        return "max_tokens 要是整數"
+    if cap <= 0:
+        return "max_tokens 要大於 0"
+    if not isinstance(body.get("messages"), list):
+        return "messages 要是陣列"
+    return None
+
+
 class Pending:
     """等著進批的請求。take(key) 只拿取樣參數跟這一批一樣的，不一樣的留給下一批。"""
 
@@ -251,7 +277,8 @@ class Deadline:
         return 400, {
             "error": {
                 "type": WALL_CLOCK,
-                "message": f"牆鐘保護：滿 {self.stop_after:.0f} 秒，這一局沒有跑完",
+                "message": "牆鐘保護：這一局沒有跑完"
+                + (f"（滿 {self.stop_after:.0f} 秒）" if self.stop_after is not None else ""),
                 "stop_after_s": self.stop_after,
             }
         }
@@ -321,6 +348,7 @@ class Engine(Deadline):
         self.live: list[Batch] = []
         self.pending = Pending()
         self.waiters: set[queue.Queue] = set()  # 還沒回的請求：worker 死掉時立刻全部回 503
+        self.lock = threading.Lock()  # 登記請求跟 worker 宣告死亡用同一把鎖，中間不留窗口
         threading.Thread(target=self.work, daemon=True).start()
 
     def limits(self) -> dict:
@@ -403,11 +431,16 @@ class Engine(Deadline):
             if stop is None:
                 continue
             kept = group.tokens[row][:stop]
+            if self.expired():  # 放進佇列以前再查一次：到期那一刻還在生的，回 400、不回 200
+                break
             text = self.tokenizer.decode(kept, skip_special_tokens=True)
             group.items[row]["reply"].put(
                 (200, completion(group.items[row]["body"], text, kept, group.prompt_tokens[row]))
             )
             group.waiting.remove(row)
+        if self.expired():
+            self.refuse([group.items[row] for row in group.waiting])
+            group.waiting = []
 
     def answer(self, items: list[dict], status: int, payload: dict) -> None:
         for item in items:  # 已經回過的（寫完的、已經拒絕的）不會再放第二次：放第二次會卡住
@@ -493,34 +526,49 @@ class Engine(Deadline):
             while True:
                 self.tick(active)
         except BaseException as error:  # worker 真的死了：還沒回的（排隊的、在生的）立刻回 503
-            self.alive = False
+            with self.lock:
+                self.alive = False
+                waiting = list(self.waiters)
             self.answer(
-                [{"reply": reply} for reply in list(self.waiters)],
-                503,
-                {"error": {"message": f"worker 停了：{error!r}"[:200]}},
+                [{"reply": reply} for reply in waiting], 503, {"error": {"message": f"worker 停了：{error!r}"[:200]}}
             )
             sys.stderr.write(f"[serve] worker 停了：{error!r}\n")
             sys.stderr.flush()
 
     def handle(self, body: dict) -> tuple[int, dict]:
-        """HTTP 那一層收到一個 chat 請求：排隊、等回應。等的時間受請求自己的逾時跟牆鐘約束。"""
-        if not self.alive:
-            return 503, {"error": {"message": "worker 停了"}}
-        if self.expired():
-            return self.wall_clock_error()
+        """HTTP 那一層收到一個 chat 請求：先驗取樣參數（不合法只回這一筆 400），排隊、等回應。
+
+        等的時間受請求自己的逾時跟牆鐘約束。登記跟看 worker 活不活在同一把鎖裡：worker 死掉的那一刻還沒登記的，
+        進來就看到 503；已經登記的，worker 死的時候會回 503。
+        """
+        problem = sampling_problem(body)
+        if problem:
+            return 400, {"error": {"type": "invalid_request", "message": problem}}
+        try:
+            patience = float(body.get("timeout") or 600)
+        except (TypeError, ValueError):
+            return 400, {"error": {"type": "invalid_request", "message": "timeout 要是秒數"}}
         reply: queue.Queue = queue.Queue(maxsize=1)
-        self.waiters.add(reply)
+        with self.lock:
+            if not self.alive:
+                return 503, {"error": {"message": "worker 停了"}}
+            if self.expired():
+                return self.wall_clock_error()
+            self.waiters.add(reply)
         self.pending.put({"body": body, "reply": reply})
         try:
-            return reply.get(timeout=self.bounded(float(body.get("timeout") or 600)))
+            return reply.get(timeout=self.bounded(patience))
         except queue.Empty:
+            if not self.alive:
+                return 503, {"error": {"message": "worker 停了"}}
             return (
                 self.wall_clock_error()
                 if self.expired()
                 else (504, {"error": {"message": "排隊超過請求的逾時", "type": "timeout"}})
             )
         finally:
-            self.waiters.discard(reply)
+            with self.lock:
+                self.waiters.discard(reply)
 
 
 class Forwarder(Deadline):
@@ -551,41 +599,67 @@ class Forwarder(Deadline):
         return {"mode": "forward", "upstream": self.upstream, "workers": self.pool._max_workers}
 
     def _send(self, path: str, payload: dict | None) -> tuple[int, object]:
+        """送給上游。到期了還沒送出去的回 (0, None)；連不上、回的不是 JSON，回結構化的 502，不讓例外跑出去。"""
+        if path == "/v1/chat/completions" and self.expired():
+            return 0, None
         request = urllib.request.Request(
             self.upstream + path,
             data=None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=600) as response:
+            with urllib.request.urlopen(request, timeout=max(1.0, self.bounded(600))) as response:
                 return response.status, json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
-            return error.code, error.read().decode("utf-8", "replace")[:2000]
+            return error.code, {
+                "error": {
+                    "type": "upstream",
+                    "status": error.code,
+                    "message": error.read().decode("utf-8", "replace")[:500],
+                }
+            }
+        except OSError as error:
+            return 502, {"error": {"type": "upstream", "message": f"上游連不上：{error!r}"[:200]}}
+        except ValueError as error:
+            return 502, {"error": {"type": "upstream", "message": f"上游回的不是 JSON：{error!r}"[:200]}}
 
     def handle(self, body: dict) -> tuple[int, dict]:
+        problem = sampling_problem(body)
+        if problem:
+            return 400, {"error": {"type": "invalid_request", "message": problem}}
+        try:
+            patience = float(body.get("timeout") or 600)
+        except (TypeError, ValueError):
+            return 400, {"error": {"type": "invalid_request", "message": "timeout 要是秒數"}}
         if self.expired():
             return self.wall_clock_error()
         future = self.pool.submit(self._send, "/v1/chat/completions", {**body, "model": self.served_name})
         try:
-            status, payload = future.result(timeout=self.bounded(float(body.get("timeout") or 600)))
+            status, payload = future.result(timeout=self.bounded(patience))
         except FutureTimeout:
+            future.cancel()  # 還在排隊沒送出去的取消；到期以後送出去以前也會再查一次
             return (
                 self.wall_clock_error()
                 if self.expired()
                 else (504, {"error": {"message": "等上游超過請求的逾時", "type": "timeout"}})
             )
-        return (status, payload) if isinstance(payload, dict) else (502, {"error": {"message": str(payload)[:300]}})
+        except Exception as error:  # 任何沒料到的錯都回結構化的 502，不讓例外跑出 handler
+            return 502, {"error": {"type": "upstream", "message": f"{error!r}"[:200]}}
+        if status == 0:
+            return self.wall_clock_error()
+        return (
+            (status, payload)
+            if isinstance(payload, dict)
+            else (502, {"error": {"type": "upstream", "message": str(payload)[:300]}})
+        )
 
     def models(self) -> tuple[int, object]:
         """先確定上游連得上，再回我們這邊的名字（評測開始以前會核對模型名）。"""
         if self.expired():
             return self.wall_clock_error()
-        try:
-            status, _ = self._send("/v1/models", None)
-        except OSError as error:
-            return 502, {"error": {"message": f"上游連不上：{error!r}"[:200]}}
+        status, _ = self._send("/v1/models", None)
         if status != 200:
-            return 502, {"error": {"message": f"上游的 /v1/models 回 {status}"}}
+            return 502, {"error": {"type": "upstream", "message": f"上游的 /v1/models 回 {status}"}}
         return 200, {"object": "list", "data": [{"id": self.name, "object": "model", "owned_by": "upstream"}]}
 
 

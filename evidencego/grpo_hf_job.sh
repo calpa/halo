@@ -70,7 +70,7 @@ TRAIN_SEED="${EVIDENCEGO_TRAIN_SEED:-20261207}"
 case "$TRAIN_SEED" in
   20261207) TRAIN_SHA="6a53be5289784bacb875a5ed1686a4b520df64a451ba8bc92a86029f7d7cf4ab" ;;
   20261210) TRAIN_SHA="99275fb7d9090794fbbfa99010bf5786338e3399e0a25213c97c49221c0864fe" ;;  # miku 指定的第二批（E3 的探針用）
-  *) echo "[grpo] 不認識 EVIDENCEGO_TRAIN_SEED=$TRAIN_SEED（目前釘了 20261207 跟 20261210）" >&2; exit 2 ;;
+  *) echo "[grpo] 不認識 EVIDENCEGO_TRAIN_SEED=${TRAIN_SEED}（目前釘了 20261207 跟 20261210）" >&2; exit 2 ;;
 esac
 if [ ! -s evidencego_data/train.jsonl ]; then
   python -m evidencego.generate --families all --n 3000 --seed "$TRAIN_SEED" --split train --out evidencego_data/train.jsonl --no-manifest
@@ -110,8 +110,8 @@ print(
 )
 PY
 )
-[ -z "$RESUME_FROM" ] || [ "$EFFECTIVE_RESUME" = "$RESUME_FROM" ] || { echo "[grpo] 生效的接棒路徑是 $EFFECTIVE_RESUME，不是 $RESUME_FROM" >&2; exit 1; }
-[ "$EFFECTIVE_STEPS" = "$END_STEP" ] || { echo "[grpo] 生效的 max_steps 是 $EFFECTIVE_STEPS，不是 $END_STEP" >&2; exit 1; }
+[ -z "$RESUME_FROM" ] || [ "$EFFECTIVE_RESUME" = "$RESUME_FROM" ] || { echo "[grpo] 生效的接棒路徑是 ${EFFECTIVE_RESUME}，不是 $RESUME_FROM" >&2; exit 1; }
+[ "$EFFECTIVE_STEPS" = "$END_STEP" ] || { echo "[grpo] 生效的 max_steps 是 ${EFFECTIVE_STEPS}，不是 $END_STEP" >&2; exit 1; }
 # Halo 要求 output_dir 是空的（或帶 resume_from_checkpoint 接棒）：留出驗證的輸出不能放在它裡面
 if [ -n "$RUN_DIR" ] && [ "$EFFECTIVE_OUT" != "-" ]; then
   case "$RUN_DIR/" in

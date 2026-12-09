@@ -17,7 +17,7 @@ nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader 2>/de
 python -m evidencego.generate --families all --n 3000 --seed 20261210 --split train --out evidencego_data/train.jsonl --no-manifest > /dev/null 2>&1
 python -m evidencego.make_val_split --train evidencego_data/train.jsonl --out evidencego_data/val.jsonl --check-halo --allow-other-digest > /dev/null 2>&1
 ACTUAL="$(python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest()[:16])" evidencego_data/val.jsonl)"
-echo "留出集 evidencego_data/val.jsonl 的 sha256 $ACTUAL（參考軌跡那一批是 a5648721fdff0ba2）；產生資料用了 $(( $(date +%s) - T0 )) 秒"
+echo "留出集 evidencego_data/val.jsonl 的 sha256 ${ACTUAL}（參考軌跡那一批是 a5648721fdff0ba2）；產生資料用了 $(( $(date +%s) - T0 )) 秒"
 python - <<'PY'
 import json
 
@@ -32,7 +32,7 @@ START=$(date +%s)
 EVAL_BUDGET_S=1440 EVAL_ROWS=300 EVAL_DATA="$PWD/evidencego_data/val-x2.jsonl" EVAL_OUT="${EVAL_OUT:-/tmp/judge-timing}" \
   bash evidencego/eval_in_hopper.sh > /tmp/timing-stdout.txt 2> /tmp/timing-stderr.txt
 RC=$?
-echo "=== eval_command：退出碼 $RC，用了 $(( $(date +%s) - START )) 秒（含模型下載跟載入）==="
+echo "=== eval_command：退出碼 ${RC}，用了 $(( $(date +%s) - START )) 秒（含模型下載跟載入）==="
 echo "stdout："
 cut -c1-700 /tmp/timing-stdout.txt | head -n 8
 [ -s /tmp/timing-stderr.txt ] && { echo "stderr 的最後 3 行："; tail -n 3 /tmp/timing-stderr.txt | cut -c1-300; }

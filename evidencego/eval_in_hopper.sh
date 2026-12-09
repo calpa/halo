@@ -59,7 +59,7 @@ exec 3>&1                                   # 3 是原本的 stdout：最後要�
 exec > "$RUN/run.log" 2>&1                 # 其餘的輸出都進 run.log
 MODE="溫度 0"
 [ -z "$GIVEN_SEED" ] || MODE="溫度 0.7、seed $GIVEN_SEED"
-echo "[judge] 模型 $MODEL、arm $ARM、$MODE、$ROWS 列、輸出目錄 $RUN（${CHOSEN#*|}）、牆鐘 $BUDGET_S 秒（從指令啟動算）"
+echo "[judge] 模型 ${MODEL}、arm ${ARM}、${MODE}、$ROWS 列、輸出目錄 ${RUN}（${CHOSEN#*|}）、牆鐘 $BUDGET_S 秒（從指令啟動算）"
 HALO_WHERE="$(python -c "import halo; print(halo.__file__)")"
 echo "[judge] halo 載自 $HALO_WHERE"
 HALO_WHERE="$HALO_WHERE" python - <<'PY'
@@ -80,10 +80,10 @@ export EVAL_LIMITS_JSON="$RUN/limits.json"   # stamp_eval 把實際用到的 att
 
 LEFT=$((BUDGET_S - ($(date +%s) - START)))
 [ "$LEFT" -gt 60 ] || { echo "[judge] 啟動以前就用掉太多時間，只剩 $LEFT 秒" >&3; exit 1; }
+BASE="http://127.0.0.1:$PORT"   # 兩種模式都是我們這邊的伺服器在聽這個位址（自己生的，或是只轉送的）
 WORKERS="${EVAL_WORKERS:-}"
 if [ -n "${EVAL_BASE_URL:-}" ]; then
   # 主辦給了端點：我們的伺服器只轉送、不載模型，牆鐘跟自己生的時候一樣（到期回 400），不會只剩硬殺
-  BASE="http://127.0.0.1:$PORT"
   WORKERS="${EVAL_WORKERS:-32}"
   SERVER_ARGS=(--forward "${EVAL_BASE_URL%/}" --name "$MODEL" --served-name "${EVAL_SERVED_NAME:-$MODEL}" \
     --workers "$WORKERS" --stop-after "$BUDGET_S" --started-at "$START")
@@ -98,30 +98,32 @@ else
 fi
 python -m evidencego.serve_transformers "$MODEL" --name "$MODEL" --port "$PORT" "${SERVER_ARGS[@]}" > "$RUN/server.log" 2>&1 &
 SERVER=$!
-if [ -z "${EVAL_BASE_URL:-}" ]; then
-  python - "$BASE" "$MODEL" "$RUN/limits.json" "$LEFT" <<'PY'
+python - "$BASE" "$MODEL" "$RUN/limits.json" "$LEFT" "${EVAL_BASE_URL:-}" <<'PY'
 import json, sys, time, urllib.request
 
 base, model, limits, budget = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+forwarding = bool(sys.argv[5])
 started = time.monotonic()
 while time.monotonic() - started < budget:
     try:
-        ids = [item["id"] for item in json.loads(urllib.request.urlopen(base + "/v1/models", timeout=5).read().decode("utf-8"))["data"]]
+        with urllib.request.urlopen(base + "/v1/models", timeout=5) as response:
+            ids = [item["id"] for item in json.loads(response.read().decode("utf-8"))["data"]]
+        elapsed = time.monotonic() - started
         if model not in ids:
             raise SystemExit(f"伺服器不認得模型 {model!r}，它有：{ids}")
-        print(f"[judge] 伺服器就緒，等了 {time.monotonic() - started:.0f} 秒", flush=True)
+        print(f"[judge] 伺服器就緒，等了 {elapsed:.0f} 秒" + ("（轉送：上游連得上）" if forwarding else ""), flush=True)
         break
-    except SystemExit:
-        raise
     except OSError:
         time.sleep(3)
 else:
-    raise SystemExit(f"伺服器 {budget} 秒內沒有就緒")
-try:
-    print("[judge] 伺服器的上限：" + open(limits, encoding="utf-8").read().strip(), flush=True)
-except OSError:
-    print("[judge] 伺服器沒有寫 limits.json", flush=True)
+    raise SystemExit(f"伺服器 {budget} 秒內沒有就緒" + ("（上游連不上）" if forwarding else ""))
+if not forwarding:
+    try:
+        print("[judge] 伺服器的上限：" + open(limits, encoding="utf-8").read().strip(), flush=True)
+    except OSError:
+        print("[judge] 伺服器沒有寫 limits.json", flush=True)
 PY
+if [ -z "${EVAL_BASE_URL:-}" ]; then
   WORKERS="${EVAL_WORKERS:-$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['rows_total'])" "$RUN/limits.json" 2>/dev/null || echo 32)}"
 fi
 
@@ -130,14 +132,28 @@ ARM_ARGS=()
 PREFIX=e0
 [ "$ARM" = E0 ] || PREFIX="e${ARM:1:1}"
 STATUS=0
-timeout "$((BUDGET_S - ($(date +%s) - START) + 300))" bash evidencego/eval_e0_e1.sh --model "$MODEL" "${ARM_ARGS[@]+"${ARM_ARGS[@]}"}" \
-  --only base --seeds "$SEED" "${TEMPERATURE_ARGS[@]+"${TEMPERATURE_ARGS[@]}"}" --max-tokens 2048 --max-workers "$WORKERS" \
-  --num-examples "$ROWS" --vllm "$BASE" --out "$RUN" "${DATA_ARGS[@]+"${DATA_ARGS[@]}"}" || STATUS=$?
+# 硬殺的外層上限：牆鐘加 5 分鐘。不用 timeout 指令（評審的環境不一定有，macOS 就沒有），自己看時鐘。
+bash evidencego/eval_e0_e1.sh --model "$MODEL" "${ARM_ARGS[@]+"${ARM_ARGS[@]}"}" \
+  --only base --seeds "$SEED" "${TEMPERATURE_ARGS[@]+"${TEMPERATURE_ARGS[@]}"}" --max-tokens 2048 \
+  --max-workers "$WORKERS" --num-examples "$ROWS" --vllm "$BASE" --out "$RUN" "${DATA_ARGS[@]+"${DATA_ARGS[@]}"}" &
+EVAL_PID=$!
+HARD_AT=$((START + BUDGET_S + 300))
+while kill -0 "$EVAL_PID" 2>/dev/null && [ "$(date +%s)" -lt "$HARD_AT" ]; do
+  sleep 2
+done
+if kill -0 "$EVAL_PID" 2>/dev/null; then
+  pkill -P "$EVAL_PID" 2>/dev/null || true
+  kill "$EVAL_PID" 2>/dev/null || true
+  wait "$EVAL_PID" 2>/dev/null
+  STATUS=124
+else
+  wait "$EVAL_PID" || STATUS=$?
+fi
 SEED_NOTE="$(grep -m1 '沒有 --seed' "$RUN/run.log" || true)"
 [ -z "$SEED_NOTE" ] && SEED_NOTE="評測吃得到 --seed（eval_e0_e1.sh 沒有報說沒有）"
 
 if [ "$STATUS" != 0 ]; then
-  echo "[judge] 評測自己沒有跑完（退出碼 $STATUS），run.log 的最後 30 行：" >&3
+  echo "[judge] 評測自己沒有跑完（退出碼 ${STATUS}），run.log 的最後 30 行：" >&3
   tail -n 30 "$RUN/run.log" >&3
   exit 1
 fi
@@ -148,8 +164,8 @@ python -m evidencego.judge_summary "$STEM.jsonl" --budget-s "$BUDGET_S" --expect
 {
   head -n 1 "$RUN/summary.txt"
   tail -n +2 "$RUN/summary.txt"
-  echo "[judge] halo 載自 $HALO_WHERE；$SEED_NOTE"
+  echo "[judge] halo 載自 ${HALO_WHERE}；$SEED_NOTE"
   grep -m1 '伺服器的上限' "$RUN/run.log" || echo "[judge] 用的是別人的端點（EVAL_BASE_URL），沒有我們的伺服器"
-  echo "[judge] 評測自己的輸出跟伺服器的 log 在 $RUN（run.log、server.log）"
+  echo "[judge] 評測自己的輸出跟伺服器的 log 在 ${RUN}（run.log、server.log）"
 } >&3
 exit 0

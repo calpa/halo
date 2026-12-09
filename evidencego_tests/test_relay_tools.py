@@ -1,7 +1,12 @@
 """接棒合約跟評測協定標記的測試：起訖不合就不放行，標記寫進 JSON 跟軌跡檔的 meta。"""
 
+import http.server
 import json
+import os
 import queue
+import shutil
+import socket
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -18,6 +23,8 @@ from evidencego import (
     step_diag,
     train_stats,
 )
+
+REPO = Path(__file__).resolve().parents[1]
 
 
 def _checkpoint(path: Path, step: int, weights: bool = True) -> Path:
@@ -417,6 +424,7 @@ def _engine_without_a_model(clock: _Clock, stop_after: float | None) -> serve_tr
     engine.wait_s = 0
     engine.pending = serve_transformers.Pending()
     engine.waiters = set()
+    engine.lock = threading.Lock()
     engine.live = []
     engine.note_memory = lambda: "（測試不量記憶體）"
     return engine
@@ -502,3 +510,206 @@ def test_the_forwarder_renames_the_model_and_answers_models_with_our_name() -> N
     assert late.handle(body) == late.wall_clock_error() and late.models()[0] == 400  # 到期一律 400
     forwarder.pool.shutdown()
     late.pool.shutdown()
+
+
+def test_transformers_server_rejects_bad_sampling_parameters_without_touching_the_worker() -> None:
+    # 取樣參數不合法（例如 top_p 是字串）：只回這一筆 400，不排進去、不讓 worker 死
+    engine = _engine_without_a_model(_Clock(0.0), stop_after=None)
+    status, payload = engine.handle({"temperature": 0.7, "top_p": "0.95", "messages": []})
+    assert (status, payload["error"]["type"]) == (400, "invalid_request") and "top_p" in payload["error"]["message"]
+    assert len(engine.pending) == 0 and not engine.waiters
+    fine = {"temperature": 0.7, "top_p": 0.95, "top_k": -1, "min_p": 0.0, "repetition_penalty": 1.0, "messages": []}
+    assert serve_transformers.sampling_problem(fine) is None
+    for broken in (
+        {"temperature": True},
+        {"top_p": 1.5},
+        {"top_k": 1.5},
+        {"max_tokens": "many"},
+        {"messages": "x"},
+        {"repetition_penalty": 0},
+    ):
+        assert serve_transformers.sampling_problem({**fine, **broken}) is not None, broken
+    assert engine.handle({"timeout": "soon", "messages": []})[0] == 400
+    forward = serve_transformers.Forwarder("http://upstream", "E0", stop_after=None, workers=1)
+    assert forward.handle({"top_k": 1.5, "messages": []})[0] == 400  # 轉送的模式也一樣
+    forward.pool.shutdown()
+
+
+def test_the_forwarder_turns_upstream_failures_into_structured_502s_and_never_sends_after_the_deadline() -> None:
+    nobody = serve_transformers.Forwarder(
+        "http://127.0.0.1:9", "E0", stop_after=None, workers=1, served_name="s"
+    )  # 沒有人在那個埠聽
+    status, payload = nobody.handle({"messages": [], "timeout": 5})
+    assert (status, payload["error"]["type"]) == (502, "upstream")
+    assert nobody.models()[:1] == (502,) and nobody.models()[1]["error"]["type"] == "upstream"
+    nobody.pool.shutdown()
+
+    broken = serve_transformers.Forwarder("http://upstream", "E0", stop_after=None, workers=1)
+    broken._send = lambda path, payload: (200, "not json")  # type: ignore[method-assign]
+    assert broken.handle({"messages": []})[0] == 502
+    expiring = serve_transformers.Forwarder("http://upstream", "E0", stop_after=0, workers=1)
+    assert expiring.handle({"messages": []}) == expiring.wall_clock_error()
+    assert expiring._send("/v1/chat/completions", {}) == (0, None)  # 排到它的時候已經到期：不送出去
+    late = serve_transformers.Forwarder("http://upstream", "E0", stop_after=None, workers=1)
+    late._send = lambda path, payload: (0, None)  # type: ignore[method-assign]
+    assert late.handle({"messages": []}) == late.wall_clock_error()  # 送出去以前到期：回 400，不是 502
+    for forwarder in (broken, expiring, late):
+        forwarder.pool.shutdown()
+
+
+_FAKE_SERVER = r"""
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+args = sys.argv[1:]
+
+
+def value(flag):
+    return args[args.index(flag) + 1] if flag in args else None
+
+
+name, limits = value("--name"), value("--limits-file")
+if limits:
+    limits_json = {"gpu_total_gib": 80.0, "gpu": "fake", "attention": "sdpa", "rows_total": 7, "batch": 4, "slots": 2}
+    open(limits, "w").write(json.dumps(limits_json) + "\n")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *unused):
+        pass
+
+    def do_GET(self):
+        body = json.dumps({"object": "list", "data": [{"id": name}]}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+HTTPServer(("127.0.0.1", int(value("--port"))), Handler).serve_forever()
+"""
+
+_FAKE_EVAL = r"""#!/usr/bin/env bash
+# 假的 eval_e0_e1.sh：記下參數，寫出評測會寫的軌跡檔（兩列寫完、一列被牆鐘停下來）
+out=""; seed=""; temperature="0"; all_args="$*"
+while [ $# -gt 0 ]; do
+  case "$1" in --out) out="$2"; shift ;; --seeds) seed="$2"; shift ;; --temperature) temperature="$2"; shift ;; esac
+  shift
+done
+printf '%s\n' "$all_args" > "$out/eval-args.txt"
+stem="$out/e0-$([ "$temperature" = 0 ] && echo "t0-$seed" || echo "$seed")"
+printf '%s\n' '{"rollout": {"max_tokens": 2048, "temperature": '"$temperature"', "top_p": 0.95, "top_k": -1, "min_p": 0.0, "repetition_penalty": 1.0}}' \
+  '{"id": "a", "group": "normal", "reward": 2.0, "success": true}' \
+  '{"id": "b", "group": "normal", "reward": 1.0, "success": false}' \
+  '{"id": "c", "group": "normal", "reward": null, "success": null, "generation_error": "Error code: 400 - {'"'"'error'"'"': {'"'"'type'"'"': '"'"'wall_clock'"'"'}}"}' > "$stem.jsonl"
+echo '[{"reward": 1.5}]' > "$stem.json"
+echo "fake eval: $stem"
+"""
+
+_SHIM = r"""#!/usr/bin/env bash
+# 假的 python：自己生模式換成假的伺服器（不載模型）；轉送模式跟其他的都交給真的 python3（含 -m evidencego.judge_summary）
+if [ "$1" = "-m" ] && [ "$2" = "evidencego.serve_transformers" ] && [[ " $* " != *" --forward "* ]]; then
+  shift 2
+  exec python3 "$FAKE_SERVER_PY" "$@"
+fi
+exec python3 "$@"
+"""
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _dry_run(tmp_path: Path, name: str, **environment: str) -> subprocess.CompletedProcess[str]:
+    """在一份只有需要的檔的副本裡跑 eval_in_hopper.sh：假的伺服器、假的評測、假的 halo，不需要 GPU。"""
+    root = tmp_path / name
+    shutil.copytree(REPO / "evidencego", root / "evidencego", ignore=shutil.ignore_patterns("__pycache__"))
+    for relative in (
+        "halo/__init__.py",
+        "halo/environments/rollouts/eval_runner.py",
+        "halo/environments/rollouts/episode_loop.py",
+        "halo/entrypoints/eval_contract.py",
+    ):
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text("# 假的\n", encoding="utf-8")
+    (root / "evidencego" / "eval_e0_e1.sh").write_text(_FAKE_EVAL, encoding="utf-8")
+    fake_server = tmp_path / f"{name}-fake-server.py"
+    fake_server.write_text(_FAKE_SERVER, encoding="utf-8")
+    shim = tmp_path / name / "-bin" / "python"  # 不放進 root：root 是 repo 的根目錄
+    shim.parent.mkdir()
+    shim.write_text(_SHIM, encoding="utf-8")
+    shim.chmod(0o755)
+    port = _free_port()
+    environment = {
+        "EVAL_OUT": str(tmp_path / f"{name}-out"),
+        "EVAL_ROWS": "3",
+        "EVAL_BUDGET_S": "120",
+        "EVAL_PORT": str(port),
+        **environment,
+    }
+    env = {
+        **os.environ,
+        "PATH": f"{shim.parent}{os.pathsep}{os.environ.get('PATH', '')}",
+        "FAKE_SERVER_PY": str(fake_server),
+        **environment,
+    }
+    return subprocess.run(
+        ["bash", "evidencego/eval_in_hopper.sh"], cwd=root, env=env, capture_output=True, text=True, timeout=120
+    )
+
+
+def _eval_args(tmp_path: Path, name: str) -> list[str]:
+    (arguments,) = list((tmp_path / f"{name}-out").glob("run-*/eval-args.txt"))
+    return arguments.read_text(encoding="utf-8").split()
+
+
+def test_eval_in_hopper_runs_end_to_end_in_its_default_mode(tmp_path: Path) -> None:
+    # 評審跑的就是這一條。cd3025d9fd 起 BASE 只在轉送那個分支裡設，這一條以「BASE: unbound variable」中止，乾跑才抓得到
+    done = _dry_run(tmp_path, "default")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.splitlines()[0].startswith("1 列沒跑完，原因是牆鐘")  # 給評審看的第一行
+    assert '"mean_reward": 1.1667' in done.stdout  # (2 + 1 + 0.5) 除以 3：沒跑完的列照 WP15b 算 0.5
+    arguments = _eval_args(tmp_path, "default")
+    assert arguments[arguments.index("--max-workers") + 1] == "7"  # 照伺服器的 limits.json
+    assert arguments[arguments.index("--temperature") + 1] == "0" and "--seed" not in arguments
+    assert arguments[arguments.index("--vllm") + 1].startswith("http://127.0.0.1:")
+    assert arguments[arguments.index("--num-examples") + 1] == "3"
+    assert (
+        "halo 載自" in done.stdout and "評測吃得到 --seed" in done.stdout
+    )  # 摘要印出 halo 載自哪裡、評測吃不吃 --seed
+
+
+def test_eval_in_hopper_forwards_to_the_organizers_endpoint_with_the_seed_protocol(tmp_path: Path) -> None:
+    upstream_port = _free_port()
+
+    class Upstream(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *unused) -> None:
+            pass
+
+        def do_GET(self) -> None:  # 主辦的端點只認得它自己的模型名
+            body = json.dumps({"object": "list", "data": [{"id": "/models/qwen"}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.HTTPServer(("127.0.0.1", upstream_port), Upstream)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        done = _dry_run(
+            tmp_path, "forward", EVAL_BASE_URL=f"http://127.0.0.1:{upstream_port}", EVAL_MODEL="E0", EVAL_SEED="7"
+        )
+    finally:
+        server.shutdown()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.splitlines()[0].startswith("1 列沒跑完，原因是牆鐘")
+    arguments = _eval_args(tmp_path, "forward")
+    assert arguments[arguments.index("--max-workers") + 1] == "32"  # 轉送那條的預設，不是空的
+    assert (
+        arguments[arguments.index("--temperature") + 1] == "0.7" and arguments[arguments.index("--seeds") + 1] == "7"
+    )
+    (log,) = list((tmp_path / "forward-out").glob("run-*/run.log"))
+    assert "轉送：上游連得上" in log.read_text(encoding="utf-8")  # 兩種模式都先等伺服器就緒才放評測進去
