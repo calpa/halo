@@ -1,5 +1,6 @@
 """Synthetic-secret tests for the trajectory redaction and packaging utility."""
 
+import base64
 import importlib.util
 import json
 import sys
@@ -24,8 +25,8 @@ HF_SECRET = "hf_" + "a" * 30
 SK_SECRET = "sk-proj-" + "b" * 30
 GH_SECRET = "ghp_" + "c" * 30
 AWS_SECRET = "AKIA" + "D" * 16
-HEX_SECRET = "0123456789abcdef" * 4
-B64_SECRET = "QWxhZGRpbjpvcGVuIHNlc2FtZQ" * 4
+HEX_SECRET = "".join(f"{value:016x}" for value in range(0x12345678, 0x12345678 + 4))
+B64_SECRET = base64.b64encode(bytes(range(32, 92))).decode("ascii")
 PRIVATE_KEY = "-----BEGIN TEST PRIVATE KEY-----\nabc123\n-----END TEST PRIVATE KEY-----"
 
 
