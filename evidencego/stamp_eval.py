@@ -1,0 +1,77 @@
+#!/usr/bin/env python
+"""把這一輪評測的協定寫進輸出檔：模板（路徑、sha256）、每一回合的生成上限、溫度、提示版本、arm。
+
+    python -m evidencego.stamp_eval OUT.json OUT.jsonl --max_tokens 2048 --temperature 0 --prompt_variant base --arm E2b
+
+JSON 的頂層多一個 ``protocol``；軌跡檔第一行的 meta 也多同一個 ``protocol``。以後對表的人一眼看得到兩個 arm
+是不是同一份模板、同一個上限。模板的 sha256 從釘住的那一份現算，跟 ``evidencego.chat_template`` 的常數不一致就停。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from evidencego import chat_template
+
+KEY = "protocol"
+
+
+def protocol(max_tokens: int | None, temperature: float | None, prompt_variant: str, arm: str) -> dict:
+    actual = chat_template.pinned_chat_template_sha256()
+    expected = chat_template.PINNED_CHAT_TEMPLATE_SHA256
+    if actual != expected:
+        raise SystemExit(f"釘住的模板變了：{actual}（常數是 {expected}）")
+    return {
+        "arm": arm,
+        "prompt_variant": prompt_variant,
+        "chat_template": {
+            "path": "evidencego/chat_templates/qwen3-instruct-2507.jinja",
+            "sha256": actual,
+            "source": chat_template.PINNED_CHAT_TEMPLATE_SOURCE,
+        },
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    }
+
+
+def stamp_json(path: Path, entry: dict) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise SystemExit(f"{path} 的頂層不是物件，不寫")
+    data[KEY] = {**(data.get(KEY) or {}), **entry}
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def stamp_jsonl(path: Path, entry: dict) -> None:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if not lines:
+        raise SystemExit(f"{path} 是空的")
+    meta = json.loads(lines[0])
+    if "rollout" not in meta or "messages" in meta:
+        raise SystemExit(f"{path} 的第一行不是 meta，不寫")
+    meta[KEY] = {**(meta.get(KEY) or {}), **entry}
+    lines[0] = json.dumps(meta, ensure_ascii=False)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("json", type=Path)
+    ap.add_argument("jsonl", nargs="?", type=Path)
+    ap.add_argument("--max_tokens", type=int)
+    ap.add_argument("--temperature", type=float)
+    ap.add_argument("--prompt_variant", required=True)
+    ap.add_argument("--arm", default="")
+    args = ap.parse_args()
+    entry = protocol(args.max_tokens, args.temperature, args.prompt_variant, args.arm)
+    stamp_json(args.json, entry)
+    if args.jsonl is not None:
+        stamp_jsonl(args.jsonl, entry)
+    print(f"[stamp] {args.json.name}：模板 {entry['chat_template']['sha256'][:12]}，上限 {entry['max_tokens']}，溫度 {entry['temperature']}，提示 {entry['prompt_variant']}，arm {entry['arm'] or '-'}", flush=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

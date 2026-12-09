@@ -1,0 +1,64 @@
+"""接棒合約跟評測協定標記的測試：起訖不合就不放行，標記寫進 JSON 跟軌跡檔的 meta。"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from evidencego import relay_contract, stamp_eval
+
+
+def _checkpoint(path: Path, step: int, weights: bool = True) -> Path:
+    path.mkdir(parents=True)
+    (path / "trainer_state.json").write_text(json.dumps({"global_step": step}), encoding="utf-8")
+    if weights:
+        (path / "model-00001-of-00002.safetensors").write_bytes(b"x")
+    return path
+
+
+def test_resume_accepts_the_expected_complete_checkpoint(tmp_path: Path) -> None:
+    start = _checkpoint(tmp_path / "checkpoint-10", 10)
+    relay_contract.check_resume(start, expect_step=10, end_step=20)
+
+
+def test_resume_refuses_a_wrong_step_a_missing_weight_and_a_reached_target(tmp_path: Path) -> None:
+    wrong = _checkpoint(tmp_path / "checkpoint-9", 9)
+    with pytest.raises(SystemExit, match="預期 10"):
+        relay_contract.check_resume(wrong, expect_step=10, end_step=20)
+    no_weights = _checkpoint(tmp_path / "checkpoint-10", 10, weights=False)
+    with pytest.raises(SystemExit, match="沒有模型權重"):
+        relay_contract.check_resume(no_weights, expect_step=10, end_step=20)
+    with pytest.raises(SystemExit, match="要小於"):
+        relay_contract.check_resume(no_weights, expect_step=20, end_step=20)
+
+
+def test_finished_needs_the_checkpoint_and_a_pushed_marker(tmp_path: Path) -> None:
+    out = tmp_path / "run"
+    _checkpoint(out / "checkpoint-20", 20)
+    marker = out / "final-sync.json"
+    marker.write_text(json.dumps({"global_step": 20, "pushed": True, "finished_normally": True}), encoding="utf-8")
+    relay_contract.check_finished(out, end_step=20, marker=marker)
+    marker.write_text(json.dumps({"global_step": 19, "pushed": False, "finished_normally": True}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="沒有推成功"):
+        relay_contract.check_finished(out, end_step=20, marker=marker)
+    with pytest.raises(SystemExit, match="不在"):
+        relay_contract.check_finished(tmp_path / "empty", end_step=20, marker=marker)
+
+
+def test_stamp_writes_the_same_protocol_into_the_json_and_the_meta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(stamp_eval.chat_template, "PINNED_CHAT_TEMPLATE_SHA256", "abc")
+    monkeypatch.setattr(stamp_eval.chat_template, "pinned_chat_template_sha256", lambda: "abc")
+    result = tmp_path / "e2b-e0-1.json"
+    result.write_text(json.dumps({"overall": {"mean_reward": 1.99}}), encoding="utf-8")
+    trajectories = tmp_path / "e2b-e0-1.jsonl"
+    trajectories.write_text(json.dumps({"rollout": {"temperature": 0.0, "max_tokens": 2048}}) + "\n" + json.dumps({"messages": []}) + "\n", encoding="utf-8")
+    entry = stamp_eval.protocol(2048, 0.0, "base", "E2b")
+    stamp_eval.stamp_json(result, entry)
+    stamp_eval.stamp_jsonl(trajectories, entry)
+    assert json.loads(result.read_text(encoding="utf-8"))["protocol"]["chat_template"]["sha256"] == "abc"
+    lines = trajectories.read_text(encoding="utf-8").splitlines()
+    assert json.loads(lines[0])["protocol"]["arm"] == "E2b"
+    assert "protocol" not in json.loads(lines[1])
+    monkeypatch.setattr(stamp_eval.chat_template, "pinned_chat_template_sha256", lambda: "changed")
+    with pytest.raises(SystemExit, match="模板變了"):
+        stamp_eval.protocol(2048, 0.0, "base", "E2b")

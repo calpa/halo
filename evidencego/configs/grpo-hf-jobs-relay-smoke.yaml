@@ -1,0 +1,67 @@
+# 接棒 smoke 的 yaml：3 步的 smoke，但是會存檔到 bucket、起點是重做的 E2b。兩支各跑幾步：
+#   第一支 --end-step 1（存 checkpoint-1），第二支 --end-step 2 --resume-from …/checkpoint-1 --expect-step 1。
+# 要確認的是：沒有 optimizer.pt 的 checkpoint 接得起來、第二支評的是第 2 步的權重（最後一步的權重有推給 server）。
+model_name_or_path: /outputs/itsuki-e3/e2b-qwen3-4b-merged-20261209
+attn_implementation: flash_attention_2
+
+# --- Environment ---
+environment_type: evidencego
+max_turns: 12
+environment_kwargs:
+  tool_success_reward: 0.0
+  tool_error_penalty: 0.0
+
+# --- Rewards ---
+rewards:
+- source: environment
+
+# --- Ray Workers ---
+rollout_actor_budget: 64
+
+# --- Rollout Generation ---
+rollout_temperature: 0.7
+rollout_max_tokens: 1024
+
+# --- Dataset ---
+dataset:
+- /workspace/evidencego_data/train.jsonl
+test_size: 0.05
+context_fields:
+- answer
+- family
+
+# --- Sequence Lengths ---
+max_prompt_length: null
+
+# --- GRPO ---
+num_generations: 4
+beta: 0.01
+num_iterations: 1
+epsilon: 0.2
+scale_rewards: batch
+
+# --- Training ---
+per_device_train_batch_size: 2
+per_device_eval_batch_size: 4
+gradient_accumulation_steps: 8
+max_steps: 3
+learning_rate: 5.0e-06
+lr_scheduler_type: constant
+warmup_steps: 0
+
+# --- Optimization ---
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+# --- Output ---
+output_dir: /outputs/itsuki-e3/relay-smoke-20261209
+eval_strategy: "no"
+save_strategy: "steps"
+save_total_limit: 2
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+log_completions: true
+num_completions_to_print: 3

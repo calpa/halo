@@ -10,7 +10,7 @@
 # 一棒的做法（兩個 job、各一張 H200、同一個 network group）見 agent-docs/itsuki-hf-jobs-smoke.md。
 # 這是「環境回饋的 GRPO」，沒有 White Circle 的 reward term（environment_id 還沒有）。
 
-model_name_or_path: /outputs/itsuki-e3/e2-qwen3-4b-merged-20261209
+model_name_or_path: /outputs/itsuki-e3/e2b-qwen3-4b-merged-20261209  # 每一棒都是同一個 E2b：KL 的參照從它載，policy 由 checkpoint-N 載進來
 # vLLM server 只認它自己的別名。不設 model_name 的時候，Halo 會把 model_name_or_path（這裡是本機路徑）當成請求的模型名，server 回 404
 model_name: Qwen/Qwen3-4B-Instruct-2507
 attn_implementation: flash_attention_2
@@ -31,7 +31,7 @@ rollout_actor_budget: 64
 
 # --- Rollout Generation ---
 rollout_temperature: 0.7
-rollout_max_tokens: 4096
+rollout_max_tokens: 2048  # 探針實測：4096 每步 14.8 分鐘，一棒放不下幾步；E2b 上要重做探針再定
 
 # --- Dataset ---
 dataset:
@@ -53,9 +53,9 @@ epsilon: 0.2
 scale_rewards: batch
 
 # --- Training ---
-per_device_train_batch_size: 2
+per_device_train_batch_size: 1
 per_device_eval_batch_size: 4
-gradient_accumulation_steps: 8
+gradient_accumulation_steps: 16
 max_steps: 10
 learning_rate: 5.0e-06
 lr_scheduler_type: constant
@@ -73,12 +73,14 @@ output_dir: /outputs/itsuki-e3/grpo-e3-s20261209
 eval_strategy: "no"
 save_strategy: "steps"
 save_steps: 5
-save_total_limit: 1
+save_total_limit: 2  # 上一棒驗過的 checkpoint 留到這一棒存檔成功為止
 save_only_model: true
 
 # --- Logging ---
 logging_steps: 1
 logging_first_step: true
 report_to: none
+use_chunked_grpo_logprobs: true  # logit 切小塊算；4096、沒開的時候 training_step 記憶體不足
+packed_microbatch_tokens: 16384
 # 正式跑不把完成的內容印進 log（訓練資料的原文會留在 log 裡）
 log_completions: false

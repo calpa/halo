@@ -1,0 +1,72 @@
+#!/usr/bin/env python
+"""trainer 真正會吃到的設定：yaml 加上 CLI 的覆蓋，用 Halo 的解析器載入以後印成 JSON。
+
+    python -m evidencego.effective_config evidencego/configs/grpo-hf-jobs-e3.yaml --max_steps=10 … --print key …
+
+在 job 裡跑（Halo 的套件只在映像檔裡裝得起來）。grpo_hf_job.sh 在等 server 以前先跑它：腳本核模型名、列 checkpoint
+用的都是這一份，不是只有 yaml。會讓這支 wrapper 的檢查失準的覆蓋直接拒絕：
+dataset、test_size（這支 wrapper 只支援固定的資料跟切法）、model_name_or_path（KL 的參照，每一棒都要是同一個 E2）、
+output_dir、resume_from_checkpoint（用腳本的 --run-dir 跟 --resume-from 給）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+PROTECTED = ("dataset", "test_size", "model_name_or_path", "output_dir", "resume_from_checkpoint")
+SHOW = (
+    "model_name_or_path",
+    "model_name",
+    "dataset",
+    "test_size",
+    "output_dir",
+    "max_steps",
+    "save_steps",
+    "save_total_limit",
+    "save_only_model",
+    "resume_from_checkpoint",
+    "rollout_max_tokens",
+    "rollout_temperature",
+    "per_device_train_batch_size",
+    "gradient_accumulation_steps",
+    "num_generations",
+    "learning_rate",
+    "beta",
+    "entropy_coef",
+    "max_grad_norm",
+    "use_chunked_grpo_logprobs",
+    "packed_microbatch_tokens",
+    "environment_type",
+    "environment_kwargs",
+    "chat_template",
+    "rollout_chat_template_kwargs",
+)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("argv", nargs="+", help="yaml 接著 --key=value 的覆蓋，跟送給 torchrun 的一模一樣")
+    ap.add_argument("--print", dest="only", action="append", help="只印這幾個鍵（可以給很多次）")
+    args = ap.parse_args()
+    from halo.configs.parser import HaloArgumentParser
+    from halo.configs.grpo import GRPOConfig
+    from halo.configs.grpo_environmental import AsyncRolloutConfig
+    from halo.configs.script_arguments import EnvironmentConfig, ModelArguments, ParallelismArguments
+    from scripts.training.grpo.environmental import EnvironmentalGRPOScriptArguments
+
+    parser = HaloArgumentParser(
+        EnvironmentalGRPOScriptArguments, EnvironmentConfig, AsyncRolloutConfig, GRPOConfig, ModelArguments, ParallelismArguments
+    )
+    overrides = [item for item in args.argv[1:] if item.startswith("--")]
+    bad = sorted({item[2:].split("=", 1)[0] for item in overrides} & set(PROTECTED))
+    if bad:
+        raise SystemExit(f"[config] 這些鍵不能從 CLI 覆蓋：{bad}（資料、模型、輸出目錄、接棒的 checkpoint 都由腳本統一給）")
+    values = parser.load_values(args.argv)
+    keys = args.only or SHOW
+    print("[config] " + json.dumps({key: values.get(key) for key in keys}, ensure_ascii=False, default=str), flush=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -3,9 +3,12 @@
 # 在 Hugging Face Jobs 的 Halo 映像檔裡、從 repo 根目錄執行（halo 已經裝在映像檔裡）。
 #
 #   bash evidencego/eval_e0_e1.sh --smoke                 # 5 列、4 個並行、一個 seed，輸出到 /tmp
-#   bash evidencego/eval_e0_e1.sh                         # 300 列、32 個並行、三個 seed，輸出到 /outputs/evidencego-eval
+#   bash evidencego/eval_e0_e1.sh                         # 300 列、32 個並行、兩種提示，輸出到 /outputs/evidencego-eval
+#   bash evidencego/eval_e0_e1.sh --model <E2 的路徑> --arm E2b --only base --max-tokens 2048 --temperature 0 --out <目錄>
 #
-# E0 是預設的系統提示；E1 多帶 env_kwargs {"prompt_variant": "verify_first"}。
+# e0 是預設的系統提示（base）；e1 多帶 env_kwargs {"prompt_variant": "verify_first"}。
+# 評測別的權重（例如 E2）的時候一定要給 --arm：檔名才會是 E2b-e0-…，不會被當成 E0、E1 的數字。
+# server 一律用 evidencego/serve_vllm.sh 啟動（帶釘住的模板）；每一輪的輸出會多一個 protocol（模板的 sha256、上限、溫度、提示）。
 # vLLM server 的網址吃 VLLM_URL，沒設就是 network group 裡別名 vllm 的 8000 埠。
 set -euo pipefail
 
@@ -20,6 +23,9 @@ VLLM="${VLLM_URL:-http://${HF_NETWORK_GROUP_PREFIX:-}vllm:8000}"
 TEMPERATURE=""
 TAG=""
 DATASET=""
+ARM=""
+ONLY=both
+MAX_TOKENS=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -32,11 +38,24 @@ while [ $# -gt 0 ]; do
     --vllm) VLLM="$2"; shift ;;
     --temperature) TEMPERATURE="$2"; shift ;;
     --dataset) DATASET="$2"; shift ;;
+    --arm) ARM="$2"; shift ;;
+    --only) ONLY="$2"; shift ;;
+    --max-tokens) MAX_TOKENS="$2"; shift ;;
     *) echo "不認識的參數：$1" >&2; exit 2 ;;
   esac
   shift
 done
+case "$ONLY" in
+  base|verify_first|both) ;;
+  *) echo "--only 只能是 base、verify_first 或 both，收到：$ONLY" >&2; exit 2 ;;
+esac
+if [ "$MODEL" != "Qwen/Qwen3-4B-Instruct-2507" ] && [ -z "$ARM" ]; then
+  echo "[eval] --model 不是原始模型，一定要給 --arm（檔名才不會被當成 E0、E1）" >&2
+  exit 2
+fi
 [ -z "$TEMPERATURE" ] || TAG="-t$TEMPERATURE"
+PREFIX=""
+[ -z "$ARM" ] || PREFIX="$ARM-"
 mkdir -p "$OUT"
 
 # 評測用的資料：--dataset 指定的檔案就信它（例如從訓練集切出來的 5% 留出集）。
@@ -71,19 +90,20 @@ print(f"[eval] 測試集 {path}，sha256 {digest[:16]}")
 PY
 fi
 
-# 等 vLLM server 起來（下載 8 GB 的權重再載入要幾分鐘）：看時鐘，最多等 15 分鐘。
-# server 不認得請求的模型名就停，不要等到評測的時候每一局都回 404
-VLLM="$VLLM" MODEL="$MODEL" python - <<'PY'
+# 等 vLLM server 起來（下載 8 GB 的權重再載入，實測 105 到 155 秒）：看時鐘，預設最多等 15 分鐘（SERVER_WAIT_S 可改）。
+# server 不認得請求的模型名就停；401、403、404 是不會自己好的錯誤，也立刻停，不要白等。
+VLLM="$VLLM" MODEL="$MODEL" SERVER_WAIT_S="${SERVER_WAIT_S:-900}" python - <<'PY'
 import json
 import os
 import time
+import urllib.error
 import urllib.request
 
 base = os.environ["VLLM"]
 hostport = base.split("//")[-1]  # 失敗訊息只印 host 跟 port，不印整個 URL
 expect = os.environ["MODEL"]
 started = time.monotonic()
-deadline = started + 15 * 60
+deadline = started + float(os.environ["SERVER_WAIT_S"])
 last = None
 while time.monotonic() < deadline:
     try:
@@ -96,27 +116,43 @@ while time.monotonic() < deadline:
         break
     except SystemExit:
         raise
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 403, 404):
+            raise SystemExit(f"[eval] server 回 {error.code}，不等待：{hostport}")
+        last = error
+        time.sleep(5)
     except Exception as error:  # 還沒起來：連線被拒、逾時，或還沒在講 JSON
         last = error
         time.sleep(5)
 else:
-    raise SystemExit(f"[eval] vLLM 15 分鐘內沒有就緒：{hostport}（最後的錯誤：{last}）")
+    raise SystemExit(f"[eval] vLLM {os.environ['SERVER_WAIT_S']} 秒內沒有就緒：{hostport}（最後的錯誤：{last}）")
 PY
 
 # 映像檔本來就有 PYTHONPATH=/workspace；在別的地方跑的時候，也讓 repo 根目錄 import 得到（wrapper 會 import evidencego）
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 
-# Halo 1.3.0 映像檔裡的 eval_env.py 還沒有 --seed（repo 的文件比映像檔新）：有才帶，沒有就用伺服器端的亂數
+# 先把 help 整個收下再查：pipefail 底下，grep -q 提早離開會讓前面那個指令吃到 SIGPIPE、被當成失敗。
+HELP="$(python scripts/environments/inference/eval_evidencego.py --help 2>/dev/null || true)"
 SEED_FLAG=0
-if python scripts/environments/inference/eval_evidencego.py --help 2>/dev/null | grep -q -- '--seed'; then
+if printf '%s' "$HELP" | grep -q -- '--seed'; then
   SEED_FLAG=1
 else
   echo "[eval] 這個 Halo 的 eval_env.py 沒有 --seed：每個 seed 名稱只是一次重複執行，取樣不可重現" >&2
 fi
+MAX_TOKENS_FLAG=0
+if [ -n "$MAX_TOKENS" ]; then
+  if printf '%s' "$HELP" | grep -q -- '--max_tokens'; then
+    MAX_TOKENS_FLAG=1
+  else
+    echo "[eval] 這個 eval 指令沒有 --max_tokens，不能明寫上限" >&2
+    exit 2
+  fi
+fi
 
 run() {
-  # run <名稱> <seed> [env_kwargs]
-  local name="$1" seed="$2" kwargs="${3:-}"
+  # run <名稱> <seed> <提示版本> [env_kwargs]
+  local name="$1" seed="$2" variant="$3" kwargs="${4:-}"
+  local stem="$OUT/${PREFIX}$name$TAG-$seed"
   local args=(
     --env_type evidencego
     --dataset "$TEST_DATA"
@@ -128,18 +164,24 @@ run() {
     --model "$MODEL"
     --num_examples "$NUM_EXAMPLES"
     --max_workers "$MAX_WORKERS"
-    --save_trajectories "$OUT/$name$TAG-$seed.jsonl"
-    --output_path "$OUT/$name$TAG-$seed.json"
+    --save_trajectories "$stem.jsonl"
+    --output_path "$stem.json"
   )
   [ "$SEED_FLAG" = 1 ] && args+=(--seed "$seed")
+  [ "$MAX_TOKENS_FLAG" = 1 ] && args+=(--max_tokens "$MAX_TOKENS")
   [ -z "$kwargs" ] || args+=(--env_kwargs "$kwargs")
   [ -z "$TEMPERATURE" ] || args+=(--temperature "$TEMPERATURE")
-  echo "[eval] ===== $name$TAG seed=$seed ====="
+  echo "[eval] ===== ${PREFIX}$name$TAG seed=$seed ====="
   python scripts/environments/inference/eval_evidencego.py "${args[@]}"
-  python -m evidencego.row_scores "$OUT/$name$TAG-$seed.jsonl" "$OUT/$name$TAG-$seed-scores.jsonl"
+  python -m evidencego.row_scores "$stem.jsonl" "$stem-scores.jsonl"
+  python -m evidencego.stamp_eval "$stem.json" "$stem.jsonl" --prompt_variant "$variant" --arm "$ARM"
 }
 
-for seed in ${SEEDS//,/ }; do run e0 "$seed"; done
-for seed in ${SEEDS//,/ }; do run e1 "$seed" '{"prompt_variant": "verify_first"}'; done
+if [ "$ONLY" = base ] || [ "$ONLY" = both ]; then
+  for seed in ${SEEDS//,/ }; do run e0 "$seed" base; done
+fi
+if [ "$ONLY" = verify_first ] || [ "$ONLY" = both ]; then
+  for seed in ${SEEDS//,/ }; do run e1 "$seed" verify_first '{"prompt_variant": "verify_first"}'; done
+fi
 echo "[eval] 全部跑完，輸出在 $OUT"
 ls -la "$OUT"
