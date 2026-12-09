@@ -25,12 +25,11 @@ from typing import Any
 if __package__ in (None, ""):  # 直接用 python evidencego/audit_split.py 執行的時候
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from evidencego import generate, scenario
+from evidencego import eval_data, generate, scenario
 from evidencego.scenario import POOLS
 
 TRAIN_N = 3000
 TRAIN_SEED = 20261207
-TEST_PATH = Path("evidencego_data/test.jsonl")
 JSON_OUT = Path("agent-docs/devin/wp5-split-audit.json")
 MARKDOWN_OUT = Path("agent-docs/devin/wp5-split-audit.md")
 NGRAM = 5
@@ -529,7 +528,12 @@ def markdown_report(audit: dict[str, Any]) -> str:
 
 
 def audit(
-    train_rows: list[dict[str, Any]], test_rows: list[dict[str, Any]], *, ngram_size: int = NGRAM, top_count: int = TOP
+    train_rows: list[dict[str, Any]],
+    test_rows: list[dict[str, Any]],
+    *,
+    ngram_size: int = NGRAM,
+    top_count: int = TOP,
+    test_path: str | Path | None = None,
 ) -> dict[str, Any]:
     train = prepare_rows(train_rows)
     test = prepare_rows(test_rows)
@@ -581,7 +585,7 @@ def audit(
             "train_rows": len(train_rows),
             "train_seed": TRAIN_SEED,
             "test_rows": len(test_rows),
-            "test_path": str(TEST_PATH),
+            "test_path": str(test_path or "evidencego_data/test.jsonl"),
         },
         "method": {
             "normalized_fields": ["prompt"],
@@ -601,7 +605,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="稽核 EvidenceGo 訓練集與測試集的完全及近似重複")
     parser.add_argument("--train-n", type=int, default=TRAIN_N)
     parser.add_argument("--train-seed", type=int, default=TRAIN_SEED)
-    parser.add_argument("--test", default=str(TEST_PATH))
+    parser.add_argument("--test", help="測試集 jsonl；預設吃 EVIDENCEGO_TEST_DATA，其次 repo 內過渡檔")
     parser.add_argument("--ngram", type=int, default=NGRAM)
     parser.add_argument("--top", type=int, default=TOP)
     parser.add_argument("--json-out", default=str(JSON_OUT))
@@ -609,10 +613,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     train_rows = generate.generate("train", args.train_n, args.train_seed)
-    test_rows = list(scenario.iter_rows(args.test))
-    result = audit(train_rows, test_rows, ngram_size=args.ngram, top_count=args.top)
+    test_path = Path(args.test) if args.test else eval_data.resolve_test_data_path()
+    test_rows = list(scenario.iter_rows(str(test_path)))
+    result = audit(train_rows, test_rows, ngram_size=args.ngram, top_count=args.top, test_path=test_path)
     result["input"]["train_seed"] = args.train_seed
-    result["input"]["test_path"] = args.test
+    result["input"]["test_path"] = str(test_path)
 
     json_path = Path(args.json_out)
     markdown_path = Path(args.markdown_out)

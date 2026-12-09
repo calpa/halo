@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from conftest import SIMPLIFIED_GUARD, TEST_SEED, TRAIN_SEED
 
-from evidencego import generate, scenario
+from evidencego import eval_data, generate, scenario
 from evidencego.scenario import FAMILIES, SPLIT_TEMPLATES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -174,3 +174,16 @@ def test_same_seed_across_processes_and_hash_seeds():
         assert run.returncode == 0, run.stderr
         outputs.add(run.stdout)
     assert outputs == {dump(generate.generate("train", 40, 7)) + "\n"}
+
+
+def test_test_data_path_prefers_environment(tmp_path, monkeypatch):
+    external = tmp_path / "external.jsonl"
+    external.write_text("", encoding="utf-8")
+    monkeypatch.setenv("EVIDENCEGO_TEST_DATA", str(external))
+    assert eval_data.resolve_test_data_path(ROOT) == external
+
+
+def test_test_data_path_error_explains_huggingface_and_rebuild(tmp_path, monkeypatch):
+    monkeypatch.delenv("EVIDENCEGO_TEST_DATA", raising=False)
+    with pytest.raises(FileNotFoundError, match="calpaliu/evidencego.*python -m evidencego.generate"):
+        eval_data.resolve_test_data_path(tmp_path)

@@ -71,5 +71,15 @@
         "normal:plain"
       ]
     }
+  },
+  "eval_data_source": {
+    "type": "huggingface_dataset",
+    "repo": "calpaliu/evidencego",
+    "revision": "437c09dcd6fbdda6fe8786b0f2a7e2ea5bf565ad",
+    "file": "test.jsonl",
+    "sha256": "817896827b083fd8329f6d3db1a8734e076deca0559d6b0ce67a1e237f105c89",
+    "private_until_final_submission": true,
+    "rebuild_command": "python -m evidencego.generate --families all --n 300 --seed 20261208 --out <路徑>",
+    "environment_variable": "EVIDENCEGO_TEST_DATA"
   }
 }

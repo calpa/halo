@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from evidencego import evaluate, generate, scenario
+from evidencego import eval_data, evaluate, generate, scenario
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "evidencego_data"
@@ -20,10 +20,16 @@ SIMPLIFIED_GUARD = set(
 
 
 def committed(split: str) -> list[dict]:
-    """evidencego_data/<split>.jsonl；還沒產生的時候跳過。"""
-    path = DATA / f"{split}.jsonl"
-    if not path.exists():
-        pytest.skip(f"{path} 還沒有產生")
+    """evidencego_data/<split>.jsonl；test 也接受 EVIDENCEGO_TEST_DATA 的外部檔。"""
+    if split == "test":
+        try:
+            path = eval_data.resolve_test_data_path(ROOT)
+        except FileNotFoundError as error:
+            pytest.skip(str(error))
+    else:
+        path = DATA / f"{split}.jsonl"
+        if not path.exists():
+            pytest.skip(f"{path} 還沒有產生")
     return list(scenario.iter_rows(str(path)))
 
 
