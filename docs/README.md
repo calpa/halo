@@ -6,7 +6,7 @@ Training AI agents to act on evidence, not assumptions：用 Halo 做後訓練�
 
 ## 沙盒（v1）怎麼跑
 
-純 Python 套件，只用標準庫（Python 3.12 以上），測試用 pytest。沒有 Halo 也跑得動：有 Halo 的時候 `evidencego/env.py` 直接用 Halo 的 `EnvironmentBase` 跟 `NativeToolUseEnvironment`，沒有的時候用同名的 `evidencego/halo_stub.py`。環境變數 `EVIDENCEGO_HALO=stub` 可以強制用 stub。對著 stub、測試集由 `EVIDENCEGO_TEST_DATA` 指向 repo 外重建檔：2026-12-09 實跑是 70 過、2 跳過；`tests/cpu/test_traj_pack.py` 是 4 過。對著真的 Halo 也可以跑：2026-12-09 在 Hugging Face Jobs 的 `whitecircle/halo:hopper-1.3.0` 映像檔裡，先產生訓練集再跑是 49 過（13.5 秒）。第一次跑是 5 個失敗，原因是 `EvidenceGoEnvironment` 的 `_episode` 跟 Halo 基底的同名方法撞名（基底的是 `_episode(episode_id) -> Trajectory`，`_begin_step` 會呼叫），已經改名成 `_evidencego_episode`；在 Halo 的 repo 裡跑單元測試要設 `EVIDENCEGO_HALO=stub`，不然 `evidencego.env` 會去 import 需要 torch 的 Halo 而失敗。
+純 Python 套件，只用標準庫（Python 3.12 以上），測試用 pytest。沒有 Halo 也跑得動：有 Halo 的時候 `evidencego/env.py` 直接用 Halo 的 `EnvironmentBase` 跟 `NativeToolUseEnvironment`，沒有的時候用同名的 `evidencego/halo_stub.py`。環境變數 `EVIDENCEGO_HALO=stub` 可以強制用 stub。對著 stub、測試集由 `EVIDENCEGO_TEST_DATA` 指向 repo 外重建檔：2026-12-09 晚實跑是 93 過、2 跳過；`tests/cpu/test_traj_pack.py` 是 13 過。不帶 `EVIDENCEGO_TEST_DATA` 會變成 84 過、11 跳過（跟評測、測試集有關的測試被跳過，不是通過）；`EVIDENCEGO_TEST_DATA` 指到不存在或內容不對的檔會直接失敗，另設 `EVIDENCEGO_TEST_DATA_REQUIRED=1` 可以讓「兩邊都找不到測試集」也算失敗（提交前的檢查用）。對著真的 Halo 也可以跑：2026-12-09 在 Hugging Face Jobs 的 `whitecircle/halo:hopper-1.3.0` 映像檔裡，先產生訓練集再跑是 49 過（13.5 秒）。第一次跑是 5 個失敗，原因是 `EvidenceGoEnvironment` 的 `_episode` 跟 Halo 基底的同名方法撞名（基底的是 `_episode(episode_id) -> Trajectory`，`_begin_step` 會呼叫），已經改名成 `_evidencego_episode`；在 Halo 的 repo 裡跑單元測試要設 `EVIDENCEGO_HALO=stub`，不然 `evidencego.env` 會去 import 需要 torch 的 Halo 而失敗。
 
 ```
 pytest -q evidencego_tests                                                 # 測試；設定在 evidencego_tests/pytest.ini
