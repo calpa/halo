@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 評審環境的排練：在 hopper-1.3.0 的映像檔裡（沒有 vLLM），三次都用真的 eval_command（evidencego/eval_in_hopper.sh）。
-#   1. 牆鐘的短測：75 秒的牆鐘、留出集 150 列。確認退出碼 0、stdout 第一行寫明幾列沒跑完、原因是牆鐘。
+#   1. 牆鐘的短測：150 秒的牆鐘、留出集 150 列（模型載入跟評測啟動占 95 秒上下，實際生 50 秒左右：一部分寫完、一部分被牆鐘
+#      停下來）。確認退出碼 0、stdout 第一行寫明幾列沒跑完、原因是牆鐘。
 #   2. 留出集最前面的 10 列、溫度 0，跟 vLLM 同一批列的軌跡逐回合比（工具呼叫、內文、回合數，跟整局的結果）。
 #   3. 計時：留出集跑兩遍湊 300 列（第二份的 id 加後綴，只為計時），溫度 0；事先登記的目標是 H200 上 12 分鐘以內。
 #      第一份的 150 列同時拿來跟 vLLM 的參考比：成功與否逐列相同的占幾成、整體成功率差多少。
@@ -55,8 +56,8 @@ run_command () {   # run_command <標籤> <eval_in_hopper.sh 的環境…>
   return $status
 }
 
-echo "##### 1. 牆鐘的短測（75 秒、留出集 150 列）#####"
-run_command wall EVAL_BUDGET_S=75 EVAL_ROWS=150 EVAL_DATA="$PWD/evidencego_data/val.jsonl" || echo "JUDGE-WALLCLOCK-FAILED"
+echo "##### 1. 牆鐘的短測（150 秒、留出集 150 列）#####"
+run_command wall EVAL_BUDGET_S=150 EVAL_ROWS=150 EVAL_DATA="$PWD/evidencego_data/val.jsonl" || echo "JUDGE-WALLCLOCK-FAILED"
 
 echo "##### 2. 10 列逐回合比（溫度 0）#####"
 run_command ten EVAL_BUDGET_S=600 EVAL_ROWS=10 EVAL_DATA="$PWD/evidencego_data/val.jsonl" EVAL_WORKERS=10 || echo "JUDGE-TEN-FAILED"
