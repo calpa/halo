@@ -596,10 +596,12 @@ class EvidenceGoEnvironment(NativeToolUseEnvironment):
         )
 
     def _dispatch(self, name: str, **kwargs: Any) -> str:
-        return getattr(self._episode(self.active_trajectory()), name)(**kwargs)
+        return getattr(self._evidencego_episode(self.active_trajectory()), name)(**kwargs)
 
     @staticmethod
-    def _episode(trajectory) -> Episode:
+    def _evidencego_episode(trajectory) -> Episode:
+        # 不能叫 _episode：Halo 1.3.0 的 EnvironmentBase 本來就有這個方法（吃 int 的 episode_id、回 Trajectory），
+        # 基底的 _begin_step 會呼叫它。在這裡覆蓋成別的意思，對真的 Halo 跑就會炸（'int' object has no attribute 'info'）
         return trajectory.info[STATE_KEY]
 
     def _reset_single(self, prompt, context=None):
@@ -615,7 +617,7 @@ class EvidenceGoEnvironment(NativeToolUseEnvironment):
 
     def _record_tool_interaction(self, results: list[NativeToolResult], trajectory) -> dict[str, Any]:
         info = super()._record_tool_interaction(results, trajectory)
-        episode = self._episode(trajectory)
+        episode = self._evidencego_episode(trajectory)
         for result in results:  # 不認識的工具、參數不合的呼叫：Halo 在 handler 之前就擋下了，這裡補記成格式錯誤
             if result.unknown_tool or result.refused:
                 episode.refuse(result.name)
@@ -623,7 +625,7 @@ class EvidenceGoEnvironment(NativeToolUseEnvironment):
 
     def _step_single(self, trajectory, action, context=None) -> StepOutcome:
         outcome = super()._step_single(trajectory, action, context)
-        episode = self._episode(trajectory)
+        episode = self._evidencego_episode(trajectory)
         if episode.finished:
             trajectory.info[COMPLETED_KEY] = True
             trajectory.info["final_response"] = episode.finish_summary
@@ -641,12 +643,12 @@ class EvidenceGoEnvironment(NativeToolUseEnvironment):
             )
         if not action.strip():
             return self._recover_empty_turn(trajectory, last_turn=last_turn)
-        self._episode(trajectory).refuse(None)
+        self._evidencego_episode(trajectory).refuse(None)
         trajectory.add_message(Message.user(TEXT_TURN_NUDGE))
         return StepOutcome(trajectory=trajectory, reward=0.0, done=False, truncated=False, info={"text_turn": True})
 
     def _grade_episode(self, trajectory, context=None) -> EpisodeGrade:
-        episode = self._episode(trajectory)
+        episode = self._evidencego_episode(trajectory)
         result = reward.grade(
             episode.world,
             episode.truth,
