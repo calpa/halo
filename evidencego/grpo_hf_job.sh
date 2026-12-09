@@ -184,8 +184,8 @@ if [ -n "$SAMPLER" ]; then
   echo "[grpo] 訓練牆鐘 $(( $(date +%s) - start_ts )) 秒；卡上記憶體峰值 $(sort -n /tmp/gpu-mem.csv | tail -1) MiB（每 2 秒取樣）"
 fi
 [ "$status" = 0 ] || exit "$status"
-# 每一步的指標（Halo 印在 log 裡）：token 截斷率跟格式正確率是 E4 那一段事先登記的條件
-python -m evidencego.train_stats /tmp/evidencego-train.log
+# 每一步的指標（Halo 印在 log 裡）：token 截斷率跟格式正確率是 E4 那一段事先登記的條件；arm 的名字用 ARM_NAME 帶進來
+python -m evidencego.train_stats /tmp/evidencego-train.log || echo "[grpo] train_stats 沒跑成；不擋後面的驗證"
 # 探針事先登記的兩個數：有變異的群占幾成、幾個家族有變異（wrapper 在每一步以後記下每一局）
 if [ -n "$RUN_DIR" ]; then
   for diag in "$EVIDENCEGO_STEP_DIAG".step*.json; do
@@ -227,10 +227,22 @@ if [ -n "$RUN_DIR" ]; then
       --save_trajectories "$STEM.jsonl" \
       --output_path "$STEM.json" 2>&1 | tail -n 30
     python -m evidencego.row_scores "$STEM.jsonl" "$STEM-scores.jsonl"
-    python -m evidencego.stamp_eval "$STEM.json" "$STEM.jsonl" --prompt_variant base --arm "E3-step$END_STEP"
+    python -m evidencego.stamp_eval "$STEM.json" "$STEM.jsonl" --prompt_variant base --arm "${ARM_NAME:-E3-step$END_STEP}"
     python -m evidencego.holdout_stats "$STEM.jsonl"
     echo "[grpo] 驗證輸出在 $STEM.json"
+    # 逐列分數跟協定也印進 log：bucket 的同步是盡力而為，job 結束前沒傳完的檔案會不見（2026-12-10 的 E4 那段），
+    # log 平台會留著。
+    echo "[grpo] ---- $STEM-scores.jsonl ----"
+    cat "$STEM-scores.jsonl"
+    echo "[grpo] ---- $STEM.protocol.json ----"
+    cat "$STEM.protocol.json"
   done
   echo "[grpo] output_dir 裡的 checkpoint："
   ls -d "$EFFECTIVE_OUT"/checkpoint-* 2>/dev/null || echo "（沒有 checkpoint）"
 fi
+
+# bucket 的同步在背景跑，job 一結束還沒傳完的就丟了：最後一批（checkpoint、驗證的檔案）寫完以後等它傳完再退。
+# 8 GB 大約要 1 到 2 分鐘，預設等 4 分鐘（EVIDENCEGO_SETTLE_S；確定沒有要留的東西時設 0）。
+sync
+sleep "${EVIDENCEGO_SETTLE_S:-240}"
+echo "[grpo] 收尾：等了 ${EVIDENCEGO_SETTLE_S:-240} 秒讓 bucket 同步"

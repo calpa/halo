@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from evidencego import holdout_stats, relay_contract, stamp_eval, step_diag, train_stats
+from evidencego import holdout_stats, relay_contract, serve_transformers, stamp_eval, step_diag, train_stats
 
 
 def _checkpoint(path: Path, step: int, weights: bool = True) -> Path:
@@ -175,3 +175,25 @@ def test_train_stats_read_the_overall_keys_not_the_per_template_ones() -> None:
     assert summary["passes"] is True
     failed = train_stats.summarize(train_stats.steps(line.replace("'0.9219'", "'0.85'")))
     assert failed["passes"] is False
+
+
+def test_transformers_server_parses_hermes_tool_calls_and_names_the_cut() -> None:
+    text = '先查證。<tool_call>\n{"name": "lookup", "arguments": {"q": "發票"}}\n</tool_call>'
+    body = {"model": "e2b", "max_tokens": 8}
+    reply = serve_transformers.completion(body, text, list(range(6)), 1200)
+    message = reply["choices"][0]["message"]
+    assert message["content"] == "先查證。"
+    assert [call["function"]["name"] for call in message["tool_calls"]] == ["lookup"]
+    assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {"q": "發票"}
+    assert reply["choices"][0]["finish_reason"] == "tool_calls"
+    assert reply["usage"] == {"prompt_tokens": 1200, "completion_tokens": 6, "total_tokens": 1206}
+
+    plain = serve_transformers.completion(body, "沒有工具。", list(range(4)), 10)
+    assert plain["choices"][0]["message"] == {"role": "assistant", "content": "沒有工具。", "tool_calls": None}
+    assert plain["choices"][0]["finish_reason"] == "stop"
+    assert (
+        serve_transformers.completion(body, "寫到上限", list(range(8)), 10)["choices"][0]["finish_reason"] == "length"
+    )
+
+    broken = serve_transformers.completion(body, '<tool_call>{"name": "x", "arguments": }</tool_call>', [1], 1)
+    assert broken["choices"][0]["message"]["tool_calls"] is None  # 壞掉的呼叫不硬湊，照 vLLM 的作法當一般的文字

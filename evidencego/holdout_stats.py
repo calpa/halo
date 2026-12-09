@@ -4,7 +4,8 @@
 
     python -m evidencego.holdout_stats RUN/val-after-step1.jsonl
 
-E4 的停損看這裡的截斷率（步數用完還沒 finish）跟格式正確率，Halo 的彙整只印獎勵跟成功。
+停損看的截斷是 Halo 的 token 截斷率（訓練那邊的，`train_stats.py`）；步數用完還沒 finish 的比率只進報表。
+兩個這裡都印。回合數、token 數、工具呼叫次數用來看訓練有沒有讓模型話變長或變短。
 """
 
 from __future__ import annotations
