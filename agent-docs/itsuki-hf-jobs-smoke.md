@@ -82,7 +82,7 @@ hf jobs run --detach \
 | job | id | 結果 | 執行秒數 | 花費 |
 |---|---|---|---|---|
 | evidencego-pytest | 6b18d52c126924c4c852216c | 5 failed、44 passed：`EvidenceGoEnvironment._episode` 跟 Halo 基底的同名方法撞名 | 24 | 0.03 美元 |
-| evidencego-pytest-2 | 6b18d5da126924c4c85122b8 | 改名成 `_evidencego_episode` 以後 49 passed in 13.50s | 30 | 0.04 美元 |
+| evidencego-pytest-2 | 6b18d5da126924c4c85222b8 | 改名成 `_evidencego_episode` 以後 49 passed in 13.50s | 30 | 0.04 美元 |
 
 到這裡總共 256 秒、0.36 美元。
 

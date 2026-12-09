@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# E0、E1 兩個基線的評測：對同一個 network group 裡的 vLLM server，各跑幾個 seed。
+# 在 Hugging Face Jobs 的 Halo 映像檔裡、從 repo 根目錄執行（halo 已經裝在映像檔裡）。
+#
+#   bash evidencego/eval_e0_e1.sh --smoke                 # 5 列、4 個並行、一個 seed，輸出到 /tmp
+#   bash evidencego/eval_e0_e1.sh                         # 300 列、32 個並行、三個 seed，輸出到 /outputs/evidencego-eval
+#
+# E0 是預設的系統提示；E1 多帶 env_kwargs {"prompt_variant": "verify_first"}。
+# vLLM server 的網址吃 VLLM_URL，沒設就是 network group 裡別名 vllm 的 8000 埠。
+set -euo pipefail
+
+NUM_EXAMPLES=300
+MAX_WORKERS=32
+OUT=/outputs/evidencego-eval
+SEEDS="20261209,20261210,20261211"
+MODEL="Qwen/Qwen3-4B-Instruct-2507"
+VLLM="${VLLM_URL:-http://${HF_NETWORK_GROUP_PREFIX:-}vllm:8000}"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --smoke) NUM_EXAMPLES=5; MAX_WORKERS=4; OUT=/tmp/evidencego-eval-smoke; SEEDS="20261209" ;;
+    --num-examples) NUM_EXAMPLES="$2"; shift ;;
+    --max-workers) MAX_WORKERS="$2"; shift ;;
+    --out) OUT="$2"; shift ;;
+    --seeds) SEEDS="$2"; shift ;;
+    --model) MODEL="$2"; shift ;;
+    --vllm) VLLM="$2"; shift ;;
+    *) echo "不認識的參數：$1" >&2; exit 2 ;;
+  esac
+  shift
+done
+mkdir -p "$OUT"
+
+# 等 vLLM server 起來（下載 8 GB 的權重再載入要幾分鐘），最多等 15 分鐘
+VLLM="$VLLM" python - <<'PY'
+import os
+import time
+import urllib.request
+
+base = os.environ["VLLM"]
+for attempt in range(180):
+    try:
+        with urllib.request.urlopen(base + "/v1/models", timeout=5) as response:
+            body = response.read().decode("utf-8")
+        print(f"[eval] vLLM 就緒，等了 {attempt * 5} 秒：{body[:200]}")
+        break
+    except Exception as error:  # 還沒起來：連線被拒或逾時
+        last = error
+        time.sleep(5)
+else:
+    raise SystemExit(f"[eval] vLLM 15 分鐘內沒有就緒：{base}（最後的錯誤：{last}）")
+PY
+
+# 映像檔本來就有 PYTHONPATH=/workspace；在別的地方跑的時候，也讓 repo 根目錄 import 得到（wrapper 會 import evidencego）
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+
+run() {
+  # run <名稱> <seed> [env_kwargs]
+  local name="$1" seed="$2" kwargs="${3:-}"
+  local args=(
+    --env_type evidencego
+    --dataset evidencego_data/test.jsonl
+    --split test
+    --context_fields family
+    --group_by family
+    --success_threshold 2.0
+    --base_url "$VLLM/v1"
+    --model "$MODEL"
+    --num_examples "$NUM_EXAMPLES"
+    --max_workers "$MAX_WORKERS"
+    --seed "$seed"
+    --save_trajectories "$OUT/$name-$seed.jsonl"
+    --output_path "$OUT/$name-$seed.json"
+  )
+  [ -z "$kwargs" ] || args+=(--env_kwargs "$kwargs")
+  echo "[eval] ===== $name seed=$seed ====="
+  python scripts/environments/inference/eval_evidencego.py "${args[@]}"
+}
+
+for seed in ${SEEDS//,/ }; do run e0 "$seed"; done
+for seed in ${SEEDS//,/ }; do run e1 "$seed" '{"prompt_variant": "verify_first"}'; done
+echo "[eval] 全部跑完，輸出在 $OUT"
+ls -la "$OUT"
