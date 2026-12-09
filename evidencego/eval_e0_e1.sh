@@ -19,6 +19,7 @@ VLLM="${VLLM_URL:-http://${HF_NETWORK_GROUP_PREFIX:-}vllm:8000}"
 # --temperature T 覆蓋 eval_env.py 的取樣溫度（預設 0.7）。輸出檔名會加上 -tT，例如 e0-t0-20261209.json
 TEMPERATURE=""
 TAG=""
+DATASET=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -30,6 +31,7 @@ while [ $# -gt 0 ]; do
     --model) MODEL="$2"; shift ;;
     --vllm) VLLM="$2"; shift ;;
     --temperature) TEMPERATURE="$2"; shift ;;
+    --dataset) DATASET="$2"; shift ;;
     *) echo "不認識的參數：$1" >&2; exit 2 ;;
   esac
   shift
@@ -37,17 +39,26 @@ done
 [ -z "$TEMPERATURE" ] || TAG="-t$TEMPERATURE"
 mkdir -p "$OUT"
 
-# 測試集：吃 EVIDENCEGO_TEST_DATA，沒設就用 repo 裡的 evidencego_data/test.jsonl。
+# 評測用的資料：--dataset 指定的檔案就信它（例如從訓練集切出來的 5% 留出集）。
+# 沒指定的時候是測試集：吃 EVIDENCEGO_TEST_DATA，沒設就用 repo 裡的 evidencego_data/test.jsonl。
 # 測試集已經不進 git（比賽規則）：檔案不在的時候用產生器重建（同一個 seed 永遠是同一批），再核對 sha256。
-TEST_DATA="${EVIDENCEGO_TEST_DATA:-evidencego_data/test.jsonl}"
-if [ ! -s "$TEST_DATA" ]; then
-  if [ -n "${EVIDENCEGO_TEST_DATA:-}" ]; then
-    echo "[eval] EVIDENCEGO_TEST_DATA 指的檔案不存在：$TEST_DATA" >&2
+if [ -n "$DATASET" ]; then
+  TEST_DATA="$DATASET"
+  if [ ! -s "$TEST_DATA" ]; then
+    echo "[eval] --dataset 指的檔案不存在：$TEST_DATA" >&2
     exit 1
   fi
-  python -m evidencego.generate --families all --n 300 --seed 20261208 --split test --out "$TEST_DATA" --no-manifest
-fi
-TEST_DATA="$TEST_DATA" python - <<'PY'
+  echo "[eval] 評測資料 ${TEST_DATA}（--dataset 指定，不核對 sha256）"
+else
+  TEST_DATA="${EVIDENCEGO_TEST_DATA:-evidencego_data/test.jsonl}"
+  if [ ! -s "$TEST_DATA" ]; then
+    if [ -n "${EVIDENCEGO_TEST_DATA:-}" ]; then
+      echo "[eval] EVIDENCEGO_TEST_DATA 指的檔案不存在：$TEST_DATA" >&2
+      exit 1
+    fi
+    python -m evidencego.generate --families all --n 300 --seed 20261208 --split test --out "$TEST_DATA" --no-manifest
+  fi
+  TEST_DATA="$TEST_DATA" python - <<'PY'
 import hashlib
 import os
 
@@ -58,6 +69,7 @@ if digest != expected:
     raise SystemExit(f"[eval] 測試集的 sha256 不對：{digest}（應該是 {expected}）")
 print(f"[eval] 測試集 {path}，sha256 {digest[:16]}")
 PY
+fi
 
 # 等 vLLM server 起來（下載 8 GB 的權重再載入要幾分鐘），最多等 15 分鐘
 VLLM="$VLLM" python - <<'PY'

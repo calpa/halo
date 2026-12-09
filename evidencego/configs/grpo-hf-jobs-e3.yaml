@@ -1,0 +1,81 @@
+# E3 正式跑：環境回饋的 GRPO 從 E2（SFT 以後的模型）出來的完整模型出發，用接棒的方式訓練。
+# 跟 grpo-hf-jobs-e3-smoke.yaml 的差別：
+#   - 每回合的生成上限放回 4096（1024 的截斷率 0.81 到 1.0，等於獎勵在罰截斷；8192 會讓一個 job 少掉一半的步數）
+#   - output_dir 在 bucket（trainer job 把 calpaliu/halo-runs 掛在 /outputs），checkpoint 留在 itsuki-e3/ 底下
+#   - save_only_model: true：每個 checkpoint 只有模型（8 GB），接棒的時候優化器重新開始；完整續跑每個要 50 GB 以上
+#   - 每一棒 10 步：--end-step 覆蓋 max_steps 跟 save_steps；第二棒起帶 --resume
+# 驗證不在這裡（eval_strategy: no）：訓練完在同一個 job 裡對 vLLM server 跑訓練集切出來的 5%（150 列），
+# 由 evidencego/grpo_hf_job.sh 負責；測試集留到最後的正式評測。
+#
+# 一棒的做法（兩個 job、各一張 H200、同一個 network group）見 agent-docs/itsuki-hf-jobs-smoke.md。
+# 這是「環境回饋的 GRPO」，沒有 White Circle 的 reward term（environment_id 還沒有）。
+
+model_name_or_path: /outputs/itsuki-e3/e2-qwen3-4b-merged-20261209
+# vLLM server 只認它自己的別名。不設 model_name 的時候，Halo 會把 model_name_or_path（這裡是本機路徑）當成請求的模型名，server 回 404
+model_name: Qwen/Qwen3-4B-Instruct-2507
+attn_implementation: flash_attention_2
+
+# --- Environment ---
+environment_type: evidencego
+max_turns: 12
+environment_kwargs:
+  tool_success_reward: 0.0
+  tool_error_penalty: 0.0
+
+# --- Rewards ---
+rewards:
+- source: environment
+
+# --- Ray Workers ---
+rollout_actor_budget: 64
+
+# --- Rollout Generation ---
+rollout_temperature: 0.7
+rollout_max_tokens: 4096
+
+# --- Dataset ---
+dataset:
+- /workspace/evidencego_data/train.jsonl
+test_size: 0.05
+context_fields:
+- answer
+- family
+
+# --- Sequence Lengths ---
+max_prompt_length: null
+
+# --- GRPO ---
+num_generations: 4
+beta: 0.01
+num_iterations: 1
+epsilon: 0.2
+scale_rewards: batch
+
+# --- Training ---
+per_device_train_batch_size: 2
+per_device_eval_batch_size: 4
+gradient_accumulation_steps: 8
+max_steps: 10
+learning_rate: 5.0e-06
+lr_scheduler_type: constant
+warmup_steps: 0
+
+# --- Optimization ---
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+# --- Output ---
+output_dir: /outputs/itsuki-e3/grpo-e3-s20261209
+eval_strategy: "no"
+save_strategy: "steps"
+save_steps: 10
+save_total_limit: 1
+save_only_model: true
+save_strategy: "no"
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+log_completions: true
+num_completions_to_print: 3

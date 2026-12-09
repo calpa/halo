@@ -44,7 +44,7 @@ hf jobs run --detach \
   -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
   -e HF_HOME=/outputs/hf \
   public.ecr.aws/whitecircle/halo:hopper-1.3.0 -- \
-  halo launch sft examples/sft/qwen3/qwen3-4b-ultrachat-lora.yaml -- \
+  halo launch sft examples/sft/qwen3/qwen3-4b-ultrachat-lora.yaml \
     --output_dir=/outputs/qwen3-4b-lora-smoke \
     --max_steps=5 --save_strategy=no --report_to=none
 ```
@@ -81,8 +81,8 @@ hf jobs run --detach \
 
 | job | id | 結果 | 執行秒數 | 花費 |
 |---|---|---|---|---|
-| evidencego-pytest | 6b18d52c126924c4c852216c | 5 failed、44 passed：`EvidenceGoEnvironment._episode` 跟 Halo 基底的同名方法撞名 | 24 | 0.03 美元 |
-| evidencego-pytest-2 | 6b18d5da126924c4c85222b8 | 改名成 `_evidencego_episode` 以後 49 passed in 13.50s | 30 | 0.04 美元 |
+| evidencego-pytest | 6b18d52c126924c4c852216c | 5 failed、44 passed：沙盒環境類別的一個私有方法跟 Halo 基底的同名方法撞名 | 24 | 0.03 美元 |
+| evidencego-pytest-2 | 6b18d5da126924c4c85222b8 | 那個方法改名以後 49 passed in 13.50s | 30 | 0.04 美元 |
 
 到這裡總共 256 秒、0.36 美元。
 
@@ -121,6 +121,8 @@ seed 的三件事：
 job：seed 20261209 是 `6b18dbe8126924c4c8522be4`（server）加 `6b18dbe96c85904311533e96`（評測）；20261210 是 `6b18dbe8126924c4c8522be0` 加 `6b18dbe9126924c4c8522be8`；20261211 是 `6b18dbe8126924c4c8522bdf` 加 `6b18dbe9126924c4c8522be7`；溫度 0 是 `6b18dbe86c85904311533e91` 加 `6b18dbe96c85904311533e94`。輸出在 bucket 的 `evidencego-eval-v2/` 底下。第一次跑的是還沒修 `KeyError` 的版本（E0 有 2 列、E1 有 8 列算成 invalid），那一輪的數字不用。
 
 這一包連同第一次的嘗試大約 7 美元。取消的 job 沒有秒數，server 是用評測的秒數加 100 秒估的。
+
+E2（SFT 以後的模型）沒有自己的正式數字。直接拿 LoRA adapter 評測那條路不採用：adapter 在 300 列的多輪評測上太慢，兩輪用掉約 9.6 美元還沒有輸出，停在 11 美元的上限內，經過記在 `agent-docs/devin/wp4-sft-report.md`。所以報出去時 E2 的位置沿用上面 E1 那一組，寫的時候要講清楚它的權重是 `Qwen/Qwen3-4B-Instruct-2507` 的原始權重，沒有經過 SFT、沒有掛 adapter，提示是 E1 的 `verify_first`：seed 20261209、20261210、20261211 的 mean_reward 是 1.508、1.508、1.475（success@1 是 0.090、0.090、0.077），溫度 0 是 1.505（0.077）。E3 的起點才是 SFT 以後的模型：`itsuki-e3/e2-qwen3-4b-merged-20261209`，把 adapter 併進基底權重以後的完整模型。
 
 ## 第四包：環境回饋 GRPO 的 smoke
 

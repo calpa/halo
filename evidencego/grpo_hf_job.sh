@@ -1,21 +1,35 @@
 #!/usr/bin/env bash
 # 在 Hugging Face Jobs 的 Halo 映像檔裡跑 EvidenceGo 的環境回饋 GRPO。
 # 工作流程：原始碼快照已經解到 /workspace（命令列先做 tar）、在 /workspace 執行本腳本：
-# 產生訓練集 → 等 network group 裡的 vLLM server 就緒 → 用 torchrun 跑我們的 wrapper（它會註冊 evidencego）。
+# 產生訓練集跟留出驗證集 → 等 network group 裡的 vLLM server 就緒 → 用 torchrun 跑我們的 wrapper（它會註冊 evidencego）
+# → 有給 --run-dir 的時候，訓練完對同一台 server（已經是最新的權重）跑一次留出集的驗證。
 #
 #   bash evidencego/grpo_hf_job.sh --smoke                       # 3 步、不存檔，只求載得起來、跑得完
-#   bash evidencego/grpo_hf_job.sh --config <yaml> [--nproc N]   # 正式跑（yaml 的 output_dir 指到 bucket 的 /outputs）
+#   bash evidencego/grpo_hf_job.sh --config <yaml>               # 正式跑
+#     [--run-dir DIR] [--end-step N] [--resume] [--model-alias 別名] -- --key=value …
 #
+# 正式跑的接棒：每一棒 --end-step 是這一棒結束時的步數，--max_steps 跟 --save_steps 用 CLI 覆蓋成同一個數；
+# 第二棒起帶 --resume（resume_from_checkpoint: true，Halo 自己找 output_dir 裡最新的 checkpoint-N）。
 # 不能用映像檔內建的 halo launch grpo/environmental：它不會註冊 evidencego。
 set -euo pipefail
 
 CONFIG="evidencego/configs/grpo-hf-jobs-smoke.yaml"
 NPROC=1
+RUN_DIR=""
+END_STEP=""
+RESUME=0
+MODEL_ALIAS="Qwen/Qwen3-4B-Instruct-2507"
+TRAIN_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --smoke) CONFIG="evidencego/configs/grpo-hf-jobs-smoke.yaml" ;;
     --config) CONFIG="$2"; shift ;;
     --nproc) NPROC="$2"; shift ;;
+    --run-dir) RUN_DIR="$2"; shift ;;
+    --end-step) END_STEP="$2"; shift ;;
+    --resume) RESUME=1 ;;
+    --model-alias) MODEL_ALIAS="$2"; shift ;;
+    --) shift; TRAIN_ARGS=("$@"); break ;;
     *) echo "不認識的參數：$1" >&2; exit 2 ;;
   esac
   shift
@@ -32,6 +46,8 @@ if [ ! -s evidencego_data/train.jsonl ]; then
   python -m evidencego.generate --families all --n 3000 --seed 20261207 --out evidencego_data/train.jsonl --no-manifest
 fi
 test -s evidencego_data/train.jsonl
+# 留出驗證集：訓練集的 5%（Halo 的 seed 42 切法），順便跟 Halo 自己的切法對一次
+python -m evidencego.make_val_split --train evidencego_data/train.jsonl --out evidencego_data/val.jsonl --check-halo
 
 # 等 vLLM server 起來，最多等 20 分鐘
 VLLM="$VLLM" python - <<'PY'
@@ -53,6 +69,38 @@ else:
     raise SystemExit(f"[grpo] vLLM 20 分鐘內沒有就緒：{base}（最後的錯誤：{last}）")
 PY
 
+EXTRA=()
+if [ -n "$END_STEP" ]; then
+  EXTRA+=(--max_steps="$END_STEP" --save_steps="$END_STEP")
+fi
+if [ "$RESUME" = 1 ]; then
+  EXTRA+=(--resume_from_checkpoint=true)
+fi
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
-echo "[grpo] config=$CONFIG nproc=$NPROC server=$VLLM"
-torchrun --nproc_per_node="$NPROC" scripts/training/grpo/environmental_evidencego.py "$CONFIG" --rollout_server_url="$VLLM"
+echo "[grpo] config=$CONFIG nproc=$NPROC server=$VLLM extra=${EXTRA[*]:-} train=${TRAIN_ARGS[*]:-}"
+torchrun --nproc_per_node="$NPROC" scripts/training/grpo/environmental_evidencego.py "$CONFIG" \
+  --rollout_server_url="$VLLM" "${EXTRA[@]}" ${TRAIN_ARGS[@]+"${TRAIN_ARGS[@]}"}
+
+# 留出集的驗證：對 group 裡的 vLLM（已經同步到最新的權重）跑 150 列，用 E1 的提示、溫度 0
+if [ -n "$RUN_DIR" ]; then
+  mkdir -p "$RUN_DIR"
+  TAG="val-after"
+  [ -z "$END_STEP" ] || TAG="val-after-step$END_STEP"
+  python scripts/environments/inference/eval_evidencego.py \
+    --env_type evidencego \
+    --dataset evidencego_data/val.jsonl \
+    --split test \
+    --context_fields family \
+    --group_by family \
+    --success_threshold 2.0 \
+    --base_url "$VLLM/v1" \
+    --model "$MODEL_ALIAS" \
+    --num_examples 150 \
+    --max_workers 32 \
+    --temperature 0 \
+    --env_kwargs '{"prompt_variant": "verify_first"}' \
+    --save_trajectories "$RUN_DIR/$TAG.jsonl" \
+    --output_path "$RUN_DIR/$TAG.json" 2>&1 | tail -n 30
+  echo "[grpo] 驗證輸出在 $RUN_DIR/$TAG.json"
+  ls -la "$RUN_DIR" | tail -n 12
+fi
