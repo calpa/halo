@@ -115,7 +115,9 @@ E3 的門檻比的是 E2b：同一份權重、同一個提示、同一個模板�
 
 **提示版本。** SFT 的訓練資料用的是 `base`，三個來源一致：`agent-docs/devin/wp4-sft-report.md` 第 49 行、`evidencego/expert_to_sft.py` 的 `--system-prompt` 預設值、E3 的 yaml（`environment_kwargs` 沒有給 `prompt_variant`，環境的預設是 `base`）。所以 E2 的評測、E3 的留出集驗證跟正式評測都用 `base`，各自跟訓練同一個提示；`verify_first` 只有 E1 在用。`eval_e0_e1.sh` 的檔名裡 `e0` 是 `base`、`e1` 是 `verify_first`；評測別的權重一定要給 `--arm`（例如 `E2b`），檔名才會是 `E2b-e0-…`，不會被當成 E0、E1 的數字。
 
-**生成上限。** 評測的上限要明寫（`eval_e0_e1.sh --max-tokens`），以後跟訓練的上限一樣，所有 arm 同一個；E2b 的檢查是 2048。E0、E1 的基線是沒給上限、用映像檔預設的 32768 量的（軌跡檔第一行的 meta 記著 `max_tokens: 32768`），上限明寫的協定定了以後跟著重跑一次。訓練時的獎勵跟評測時的獎勵只有在同一個上限下才是同一個條件。
+**生成上限。** 評測的上限是 32768，在 `eval_command` 跟每一輪的 `protocol` 明寫（`eval_e0_e1.sh --max-tokens 32768`），E0、E1 沒有重測：它們的基線是沒給上限、用映像檔預設的 32768 量的（軌跡檔第一行的 meta 記著 `max_tokens: 32768`）。GRPO 訓練的每回合上限是 1024（miku 定的：E2b 那 16 局最長的一輪是 153 個 token），不高於評測的上限；但訓練時的獎勵跟評測時的獎勵不是同一個條件，截斷只發生在訓練，報告要寫明。開 E3 以前先用一支 1 步的探針確認 1024 下截斷率是 0、尖峰記憶體放得下。
+
+**檔名。** `summarize_eval.py` 只掃 `e<數字>-…` 的檔名：E0、E1 是 `e0-<seed>`、`e1-<seed>`；E2b 是 `e2-<seed>`、`e2-t0-<seed>`（`--arm E2b` 會推出前綴 `e2`，也可以用 `--prefix` 明給）；E3 是 `e3-`。arm 的全名放在 `protocol` 裡。`protocol` 的上限跟溫度沒給的時候，從軌跡檔第一行 meta 的 `rollout.max_tokens` 跟 `rollout.temperature` 讀實際的值。
 
 ### E2b 的三樣檢查（2026-12-09 晚，釘住的模板、溫度 0、上限 2048、`base`）
 
@@ -160,13 +162,13 @@ SFT 重做（同一個 seed 跟參數）：128 步，最後一步 loss 0.0067、
 ### 門檻（E3 碰測試集以前就寫定）
 
 - 測試集（300 列、三個 server seed、溫度 0.7）：E3 的 mean_reward 要比 E2b 高超過門檻才算數。門檻是 E0、E1、E2b 三個 arm 裡最大的跨 seed 標準差乘 3；E2b 的數字出來以前先站著 0.057（第 2 版基線裡較大的 0.019，E1 的，乘 3）。
-- 留出集（150 列、溫度 0、上限跟訓練一樣）：E2b 的起點是 1.992。停損兩個數：每一棒結束的驗證獎勵低於起點減門檻；或這一棒 128 局的截斷率高於 0.70。有一個沒過就不接下一棒。
+- 留出集（150 列、溫度 0、上限明寫）：E2b 的起點是 1.992（上限 2048 那一輪量的；協定定了以後用同一個上限重釘一次）。停損三個數，第一棒跑完我自己判：這一棒 128 局的截斷率高於 0.1；留出集比 E2b 的起點低超過門檻；留出集出現任何 generation error。有任一個就不接第二棒。
 - 學習訊號很弱這件事先寫在這裡：在舊的 E2 上量的探針，一步 16 局的獎勵標準差只有 0.08 到 0.09，同一個 prompt 的 4 局裡有一組到全部的獎勵完全一樣（沒有優勢可用），untrainable_rows 佔 0.56 到 0.59。24 步很可能量不出超過門檻的進步；每一步的 untrainable_rows 跟「沒有優勢可用的組數」都會記下來，結果出不來的時候這兩個數就是原因。
 - 比的時候用兩邊都有分數的同一批列，失敗的列數另外報：`summarize_eval` 的平均只算有成功樣本的列，n 卻寫全部，E3 的模型比較容易生產失敗，會被美化。
 
 ### E3 的設定（`evidencego/configs/grpo-hf-jobs-e3.yaml`）
 
-起點是 E2b（`model_name_or_path`），每一棒都一樣：KL 的參照從它載，policy 的權重由 checkpoint 載進來。學習率 5e-6、constant、warmup 0；每個 optimizer step 16 局（`per_device_train_batch_size` 1 乘 `gradient_accumulation_steps` 16），每個 prompt 4 個 rollout（`num_generations` 4）；KL 係數 beta 0.01；`entropy_coef` 0.0（開了 `use_chunked_grpo_logprobs` 的時候必須是）；`scale_rewards: batch`；梯度裁剪 `max_grad_norm` 1.0；`use_chunked_grpo_logprobs: true` 加 `packed_microbatch_tokens: 16384`；每回合的生成上限 2048；`save_only_model: true`、每 5 步存一次、`save_total_limit: 2`；`eval_strategy: no`、`log_completions: false`。單一訓練 seed。花費的上限：單一 job 5 美元，E3 第一輪 36 美元。
+起點是 E2b（`model_name_or_path`），每一棒都一樣：KL 的參照從它載，policy 的權重由 checkpoint 載進來。學習率 5e-6、constant、warmup 0；每個 optimizer step 16 局（`per_device_train_batch_size` 1 乘 `gradient_accumulation_steps` 16），每個 prompt 4 個 rollout（`num_generations` 4）；KL 係數 beta 0.01；`entropy_coef` 0.0（開了 `use_chunked_grpo_logprobs` 的時候必須是）；`scale_rewards: batch`；梯度裁剪 `max_grad_norm` 1.0；`use_chunked_grpo_logprobs: true` 加 `packed_microbatch_tokens: 16384`；每回合的生成上限 1024；`save_only_model: true`、每 5 步存一次、`save_total_limit: 2`；`eval_strategy: no`、`log_completions: false`。單一訓練 seed。花費的上限：單一 job 5 美元，E3 第一輪 36 美元。
 
 上限跟 batch 的數字是在舊的 E2 上量的探針（各 1 步、16 局，chunked 跟 packed 都開）：
 
@@ -175,7 +177,7 @@ SFT 重做（同一個 seed 跟參數）：128 步，最後一步 loss 0.0067、
 | 2048 | 52,426 MiB | 352.7 | 0.75 | 0.25 |
 | 4096 | 65,696 MiB | 890.4 | 0.69 | 0.31 |
 
-E2b 上要重做探針再定（在三個上限裡選截斷率 0.1 以下最小的那個）。第一次的第一棒（舊的 E2 起點、4096、batch 2 乘累積 8、兩個開關沒開）在 `training_step` 記憶體不足，一步都沒完成，約 2.9 美元。
+miku 後來定的是 1024（E2b 那 16 局最長的一輪是 153 個 token），開 E3 以前用一支 1 步的探針確認截斷率是 0、尖峰記憶體放得下；上面那兩列是舊的 E2 上的數字，留著當參考。第一次的第一棒（舊的 E2 起點、4096、batch 2 乘累積 8、兩個開關沒開）在 `training_step` 記憶體不足，一步都沒完成，約 2.9 美元。
 
 ### 接棒的合約（`evidencego/grpo_hf_job.sh`、`evidencego/relay_contract.py`）
 
@@ -185,6 +187,8 @@ E2b 上要重做探針再定（在三個上限裡選截斷率 0.1 以下最小�
 - 訓練以後核對終點：`checkpoint-N` 完整（`global_step` 是 N、模型權重在）、標記檔說推送成功而且步數是 N；有一件不對就不跑外部評測。評測輸出的檔名帶步數（`val-after-stepN`），`protocol` 裡的 arm 是 `E3-stepN`。
 - 等 server：看時鐘，預設最多 10 分鐘（冷起實測 105 到 155 秒）；401、403、404 立刻停；失敗訊息只印 host 跟 port。
 - 留出集的驗證：`base` 提示、溫度 0、上限要明寫（`EVAL_MAX_TOKENS`）、`--max_workers 16`、請求的逾時 600 秒。
+
+**花費。** 這條線的上限是 80 美元（站長 2026-12-09 22:53 從 60 改的；全隊的停損線 120 不變）。到 75 先回報一次。站長的帳單頁比我們自己加的多約一成（被取消跟起不來的 job 照算錢），估計要抓保守一點。
 
 ## 第四包：環境回饋 GRPO 的 smoke
 

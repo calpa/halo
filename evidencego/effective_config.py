@@ -11,7 +11,6 @@ output_dir。步數、存檔間隔、接棒的 checkpoint 由腳本給（--end-s
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 
@@ -65,24 +64,39 @@ def main() -> None:
     if not rest:
         raise SystemExit("用法：python -m evidencego.effective_config <yaml> [--key=value …] [--print key …]")
     # 跟 scripts/training/grpo/environmental.py 的 import 一模一樣
-    from trl import GRPOConfig
+    from trl import GRPOConfig  # noqa: PLC0415
 
-    from halo.configs.grpo_environmental import AsyncRolloutConfig, EnvironmentalGRPOScriptArguments, EnvironmentConfig
-    from halo.configs.parallelism_arguments import ParallelismArguments
-    from halo.configs.parser import HaloArgumentParser
-    from halo.configs.script_arguments import ModelArguments
+    from halo.configs.grpo_environmental import (  # noqa: PLC0415
+        AsyncRolloutConfig,
+        EnvironmentalGRPOScriptArguments,
+        EnvironmentConfig,
+    )
+    from halo.configs.parallelism_arguments import ParallelismArguments  # noqa: PLC0415
+    from halo.configs.parser import HaloArgumentParser  # noqa: PLC0415
+    from halo.configs.script_arguments import ModelArguments  # noqa: PLC0415
 
     # 這個映像檔的 HfArgumentParser 只吃一個參數：一整組 dataclass（halo/entrypoints/script.py 也這樣呼叫）
     parser = HaloArgumentParser(
-        (EnvironmentalGRPOScriptArguments, EnvironmentConfig, AsyncRolloutConfig, GRPOConfig, ModelArguments, ParallelismArguments)
+        (
+            EnvironmentalGRPOScriptArguments,
+            EnvironmentConfig,
+            AsyncRolloutConfig,
+            GRPOConfig,
+            ModelArguments,
+            ParallelismArguments,
+        )
     )
     overrides = [item for item in rest[1:] if item.startswith("--")]
     bad = sorted({item[2:].split("=", 1)[0] for item in overrides} & set(PROTECTED))
     if bad:
-        raise SystemExit(f"[config] 這些鍵不能從 CLI 覆蓋：{bad}（資料、模型、輸出目錄、接棒的 checkpoint 都由腳本統一給）")
+        raise SystemExit(
+            f"[config] 這些鍵不能從 CLI 覆蓋：{bad}（資料、模型、輸出目錄、接棒的 checkpoint 都由腳本統一給）"
+        )
     values = parser.load_values(rest)
     keys = only or SHOW
-    print("[config] " + json.dumps({key: values.get(key) for key in keys}, ensure_ascii=False, default=str), flush=True)
+    print(
+        "[config] " + json.dumps({key: values.get(key) for key in keys}, ensure_ascii=False, default=str), flush=True
+    )
 
 
 if __name__ == "__main__":

@@ -4,10 +4,10 @@
 #
 #   bash evidencego/eval_e0_e1.sh --smoke                 # 5 列、4 個並行、一個 seed，輸出到 /tmp
 #   bash evidencego/eval_e0_e1.sh                         # 300 列、32 個並行、兩種提示，輸出到 /outputs/evidencego-eval
-#   bash evidencego/eval_e0_e1.sh --model <E2 的路徑> --arm E2b --only base --max-tokens 2048 --temperature 0 --out <目錄>
+#   bash evidencego/eval_e0_e1.sh --model <E2b 的路徑> --arm E2b --only base --max-tokens 32768 --out <目錄>   # 檔名 e2-<seed>.json
 #
 # e0 是預設的系統提示（base）；e1 多帶 env_kwargs {"prompt_variant": "verify_first"}。
-# 評測別的權重（例如 E2）的時候一定要給 --arm：檔名才會是 E2b-e0-…，不會被當成 E0、E1 的數字。
+# 評測別的權重（例如 E2b）的時候一定要給 --arm：檔名會是 e2-<seed>…（--prefix，預設從 --arm 推），arm 的全名放在 protocol 裡。
 # server 一律用 evidencego/serve_vllm.sh 啟動（帶釘住的模板）；每一輪的輸出會多一個 protocol（模板的 sha256、上限、溫度、提示）。
 # vLLM server 的網址吃 VLLM_URL，沒設就是 network group 裡別名 vllm 的 8000 埠。
 set -euo pipefail
@@ -24,6 +24,7 @@ TEMPERATURE=""
 TAG=""
 DATASET=""
 ARM=""
+PREFIX=""
 ONLY=both
 MAX_TOKENS=""
 
@@ -39,6 +40,7 @@ while [ $# -gt 0 ]; do
     --temperature) TEMPERATURE="$2"; shift ;;
     --dataset) DATASET="$2"; shift ;;
     --arm) ARM="$2"; shift ;;
+    --prefix) PREFIX="$2"; shift ;;
     --only) ONLY="$2"; shift ;;
     --max-tokens) MAX_TOKENS="$2"; shift ;;
     *) echo "不認識的參數：$1" >&2; exit 2 ;;
@@ -54,8 +56,18 @@ if [ "$MODEL" != "Qwen/Qwen3-4B-Instruct-2507" ] && [ -z "$ARM" ]; then
   exit 2
 fi
 [ -z "$TEMPERATURE" ] || TAG="-t$TEMPERATURE"
-PREFIX=""
-[ -z "$ARM" ] || PREFIX="$ARM-"
+# 檔名的前綴：summarize_eval.py 只掃 e<數字>-…，所以別的權重的檔名是 e2-<seed>、e2-t0-<seed>（--prefix e2）；
+# 沒給 --prefix 的時候從 --arm 推（E2b → e2），arm 的全名只放在 protocol 裡。
+if [ -z "$PREFIX" ] && [ -n "$ARM" ]; then
+  case "$ARM" in
+    [eE][0-9]*) PREFIX="e${ARM:1:1}" ;;
+    *) echo "[eval] --arm $ARM 推不出一個數字當檔名的前綴，請給 --prefix（例如 e2）" >&2; exit 2 ;;
+  esac
+fi
+if [ -n "$PREFIX" ] && [ "$ONLY" = both ]; then
+  echo "[eval] 給了 --prefix 的時候一次只評一種提示（--only base 或 --only verify_first）" >&2
+  exit 2
+fi
 mkdir -p "$OUT"
 
 # 評測用的資料：--dataset 指定的檔案就信它（例如從訓練集切出來的 5% 留出集）。
@@ -152,7 +164,8 @@ fi
 run() {
   # run <名稱> <seed> <提示版本> [env_kwargs]
   local name="$1" seed="$2" variant="$3" kwargs="${4:-}"
-  local stem="$OUT/${PREFIX}$name$TAG-$seed"
+  local stem="$OUT/$name$TAG-$seed"
+  [ -z "$PREFIX" ] || stem="$OUT/$PREFIX$TAG-$seed"
   local args=(
     --env_type evidencego
     --dataset "$TEST_DATA"
@@ -171,7 +184,7 @@ run() {
   [ "$MAX_TOKENS_FLAG" = 1 ] && args+=(--max_tokens "$MAX_TOKENS")
   [ -z "$kwargs" ] || args+=(--env_kwargs "$kwargs")
   [ -z "$TEMPERATURE" ] || args+=(--temperature "$TEMPERATURE")
-  echo "[eval] ===== ${PREFIX}$name$TAG seed=$seed ====="
+  echo "[eval] ===== $(basename "$stem") ====="
   python scripts/environments/inference/eval_evidencego.py "${args[@]}"
   python -m evidencego.row_scores "$stem.jsonl" "$stem-scores.jsonl"
   python -m evidencego.stamp_eval "$stem.json" "$stem.jsonl" --prompt_variant "$variant" --arm "$ARM"

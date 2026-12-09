@@ -65,7 +65,12 @@ def _raw(client: OpenAI, args: argparse.Namespace, tag: str, prompt: str, row: d
     started = time.monotonic()
     try:
         completion = client.completions.create(
-            model=args.model, prompt=prompt, max_tokens=args.max_tokens, temperature=args.temperature, top_p=0.95, stop=["<|im_end|>"]
+            model=args.model,
+            prompt=prompt,
+            max_tokens=args.max_tokens,
+            temperature=args.temperature,
+            top_p=0.95,
+            stop=["<|im_end|>"],
         )
         choice = completion.choices[0]
         text = choice.text or ""
@@ -85,7 +90,9 @@ def _raw(client: OpenAI, args: argparse.Namespace, tag: str, prompt: str, row: d
         return _record(row, tag, started, error=f"{type(e).__name__}: {e}"[:400])
 
 
-def _run(client: OpenAI, args: argparse.Namespace, row: dict[str, Any], meta: dict[str, Any], renderer: Any) -> list[dict[str, Any]]:
+def _run(
+    client: OpenAI, args: argparse.Namespace, row: dict[str, Any], meta: dict[str, Any], renderer: Any
+) -> list[dict[str, Any]]:
     msgs = _clean(row["messages"][:2] if args.select == "first" else row["messages"])
     started = time.monotonic()
     try:
@@ -135,18 +142,24 @@ def main() -> None:
     ap.add_argument("--timeout", type=float, default=1200.0)
     args = ap.parse_args()
 
-    rows = [json.loads(line) for line in open(args.trajectories, encoding="utf-8")]
+    with open(args.trajectories, encoding="utf-8") as handle:
+        rows = [json.loads(line) for line in handle]
     meta, episodes = rows[0], rows[1:]
     if args.select == "failing":
-        episodes = [e for e in episodes if e.get("generation_error") and e["messages"] and e["messages"][-1].get("role") == "tool"]
+        episodes = [
+            e
+            for e in episodes
+            if e.get("generation_error") and e["messages"] and e["messages"][-1].get("role") == "tool"
+        ]
     chosen = episodes[: args.n]
     print(f"[diag] {args.tag} 選到 {len(chosen)} 局（select={args.select}）", flush=True)
     renderer = None
     if args.tokenizer and args.template:
-        from transformers import AutoTokenizer
+        from transformers import AutoTokenizer  # noqa: PLC0415  # 用到才載入，沒有 torch 的機器也跑得動
 
         tokenizer = AutoTokenizer.from_pretrained(args.tokenizer)
-        template = open(args.template, encoding="utf-8").read()
+        with open(args.template, encoding="utf-8") as handle:
+            template = handle.read()
 
         def renderer(messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kwargs: Any) -> str:
             return tokenizer.apply_chat_template(
@@ -167,7 +180,11 @@ def main() -> None:
     with open(out / f"{args.tag}-readable.txt", "w", encoding="utf-8") as fh:
         for rec in records:
             body = rec.get("content") or rec.get("error") or ""
-            tail = f"\n--- 生成提示的最後 80 個字：{rec.get('generation_prompt')!r}" if rec.get("generation_prompt") else ""
+            tail = (
+                f"\n--- 生成提示的最後 80 個字：{rec.get('generation_prompt')!r}"
+                if rec.get("generation_prompt")
+                else ""
+            )
             fh.write(
                 f"=== {rec['id']} ({rec['family']}) mode={rec['mode']} 之前有 {rec['turns_before']} 個 assistant 輪 "
                 f"finish={rec.get('finish_reason')} tokens={rec.get('completion_tokens')} tools={rec.get('tool_names')} "

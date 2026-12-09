@@ -178,6 +178,12 @@ ignore = [
 "tests/**" = ["E402", "T20", "E741", "B007", "B023", "SIM117"]
 # Scripts are CLIs — prints are the interface.
 "scripts/**" = ["T20"]
+# EvidenceGo's command-line tools (run inside a job's log): printed lines are the interface, and halo/trl are
+# importable only inside the training image, so the ones that need them import where they run.
+"evidencego/diag_stop.py" = ["T20"]
+"evidencego/stamp_eval.py" = ["T20"]
+"evidencego/relay_contract.py" = ["T20"]
+"evidencego/effective_config.py" = ["T20"]
 # Build-time image checks: printing each result is their interface.
 "docker/**/verify_*.py" = ["T20"]
 # Build-time config-parity gate + its fixture generator: printed results are the interface.

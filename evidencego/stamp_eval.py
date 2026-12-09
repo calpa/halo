@@ -57,20 +57,42 @@ def stamp_jsonl(path: Path, entry: dict) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def actual_settings(jsonl: Path) -> tuple[object, object]:
+    """軌跡檔第一行的 meta 記著真正跑過的設定（rollout.max_tokens、rollout.temperature）。"""
+    with jsonl.open(encoding="utf-8") as handle:
+        first = handle.readline()
+    meta = json.loads(first)
+    if "rollout" not in meta or "messages" in meta:
+        raise SystemExit(f"{jsonl} 的第一行不是 meta，讀不到實際的設定")
+    return meta["rollout"].get("max_tokens"), meta["rollout"].get("temperature")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("json", type=Path)
     ap.add_argument("jsonl", nargs="?", type=Path)
-    ap.add_argument("--max_tokens", type=int)
-    ap.add_argument("--temperature", type=float)
+    ap.add_argument("--max_tokens", type=int, help="沒給就讀軌跡檔 meta 的實際值")
+    ap.add_argument("--temperature", type=float, help="沒給就讀軌跡檔 meta 的實際值")
     ap.add_argument("--prompt_variant", required=True)
     ap.add_argument("--arm", default="")
     args = ap.parse_args()
-    entry = protocol(args.max_tokens, args.temperature, args.prompt_variant, args.arm)
+    max_tokens, temperature = args.max_tokens, args.temperature
+    if args.jsonl is not None and (max_tokens is None or temperature is None):
+        actual_tokens, actual_temperature = actual_settings(args.jsonl)
+        max_tokens = actual_tokens if max_tokens is None else max_tokens
+        temperature = actual_temperature if temperature is None else temperature
+    if max_tokens is None or temperature is None:
+        raise SystemExit("沒有軌跡檔就一定要給 --max_tokens 跟 --temperature")
+    entry = protocol(max_tokens, temperature, args.prompt_variant, args.arm)
     stamp_json(args.json, entry)
     if args.jsonl is not None:
         stamp_jsonl(args.jsonl, entry)
-    print(f"[stamp] {args.json.name}：模板 {entry['chat_template']['sha256'][:12]}，上限 {entry['max_tokens']}，溫度 {entry['temperature']}，提示 {entry['prompt_variant']}，arm {entry['arm'] or '-'}", flush=True)
+    template = entry["chat_template"]["sha256"]
+    print(
+        f"[stamp] {args.json.name}：模板 {template[:12]}，上限 {entry['max_tokens']}，溫度 {entry['temperature']}，"
+        f"提示 {entry['prompt_variant']}，arm {entry['arm'] or '-'}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

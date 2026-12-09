@@ -50,7 +50,9 @@ def check_finished(output_dir: Path, end_step: int, marker: Path) -> None:
     if not checkpoint.is_dir():
         problems.append(f"{checkpoint} 不在")
     else:
-        step = int(state_of(checkpoint).get("global_step", -1)) if (checkpoint / "trainer_state.json").is_file() else -1
+        step = (
+            int(state_of(checkpoint).get("global_step", -1)) if (checkpoint / "trainer_state.json").is_file() else -1
+        )
         if step != end_step:
             problems.append(f"{checkpoint} 的 global_step 是 {step}")
         if not has_weights(checkpoint):
@@ -59,7 +61,11 @@ def check_finished(output_dir: Path, end_step: int, marker: Path) -> None:
         problems.append(f"{marker} 不在：最後一步的權重沒有推給 server 的紀錄")
     else:
         payload = json.loads(marker.read_text(encoding="utf-8"))
-        if not payload.get("pushed") or not payload.get("finished_normally") or int(payload.get("global_step", -1)) != end_step:
+        if (
+            not payload.get("pushed")
+            or not payload.get("finished_normally")
+            or int(payload.get("global_step", -1)) != end_step
+        ):
             problems.append(f"最後一步的權重沒有推成功：{payload}")
     if problems:
         raise SystemExit("[contract] 這一棒沒有完成，不跑外部評測：" + "；".join(problems))

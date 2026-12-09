@@ -45,13 +45,18 @@ def test_finished_needs_the_checkpoint_and_a_pushed_marker(tmp_path: Path) -> No
         relay_contract.check_finished(tmp_path / "empty", end_step=20, marker=marker)
 
 
-def test_stamp_writes_the_same_protocol_into_the_json_and_the_meta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stamp_writes_the_same_protocol_into_the_json_and_the_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(stamp_eval.chat_template, "PINNED_CHAT_TEMPLATE_SHA256", "abc")
     monkeypatch.setattr(stamp_eval.chat_template, "pinned_chat_template_sha256", lambda: "abc")
     result = tmp_path / "e2b-e0-1.json"
     result.write_text(json.dumps({"overall": {"mean_reward": 1.99}}), encoding="utf-8")
     trajectories = tmp_path / "e2b-e0-1.jsonl"
-    trajectories.write_text(json.dumps({"rollout": {"temperature": 0.0, "max_tokens": 2048}}) + "\n" + json.dumps({"messages": []}) + "\n", encoding="utf-8")
+    trajectories.write_text(
+        json.dumps({"rollout": {"temperature": 0.0, "max_tokens": 2048}}) + "\n" + json.dumps({"messages": []}) + "\n",
+        encoding="utf-8",
+    )
     entry = stamp_eval.protocol(2048, 0.0, "base", "E2b")
     stamp_eval.stamp_json(result, entry)
     stamp_eval.stamp_jsonl(trajectories, entry)
@@ -62,3 +67,22 @@ def test_stamp_writes_the_same_protocol_into_the_json_and_the_meta(tmp_path: Pat
     monkeypatch.setattr(stamp_eval.chat_template, "pinned_chat_template_sha256", lambda: "changed")
     with pytest.raises(SystemExit, match="模板變了"):
         stamp_eval.protocol(2048, 0.0, "base", "E2b")
+
+
+def test_stamp_reads_the_settings_that_really_ran_from_the_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stamp_eval.chat_template, "PINNED_CHAT_TEMPLATE_SHA256", "abc")
+    monkeypatch.setattr(stamp_eval.chat_template, "pinned_chat_template_sha256", lambda: "abc")
+    result = tmp_path / "e2-1.json"
+    result.write_text("{}", encoding="utf-8")
+    trajectories = tmp_path / "e2-1.jsonl"
+    trajectories.write_text(
+        json.dumps({"rollout": {"max_tokens": 32768, "temperature": 0.7}}) + "\n", encoding="utf-8"
+    )
+    assert stamp_eval.actual_settings(trajectories) == (32768, 0.7)
+    max_tokens, temperature = stamp_eval.actual_settings(trajectories)
+    entry = stamp_eval.protocol(max_tokens, temperature, "base", "E2b")
+    stamp_eval.stamp_json(result, entry)
+    stamped = json.loads(result.read_text(encoding="utf-8"))["protocol"]
+    assert (stamped["max_tokens"], stamped["temperature"]) == (32768, 0.7)
