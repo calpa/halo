@@ -68,3 +68,11 @@ def test_report_has_a_line_per_family(baseline_runs):
         assert f"| {name} |" in text
     for family in FAMILIES:
         assert FAMILY_NAMES[family] in text
+
+
+def test_summarize_rejects_mixed_reward_versions(baseline_runs):
+    runs = [dict(baseline_runs["oracle"][0]), dict(baseline_runs["oracle"][1])]
+    runs[0]["grade"] = {**runs[0]["grade"], "reward_version": 1}
+    runs[1]["grade"] = {**runs[1]["grade"], "reward_version": 2}
+    with pytest.raises(ValueError, match="reward_version 1: 1 runs.*reward_version 2: 1 runs"):
+        evaluate.summarize(runs)

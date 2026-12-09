@@ -8,9 +8,10 @@ import pytest
 from evidencego import summarize_eval
 
 
-def sample(reward, success, *, generations=2, tool_calls=1, completion_tokens=10):
+def sample(reward, success, *, generations=2, tool_calls=1, completion_tokens=10, reward_version=None):
     return {
         "reward": reward,
+        **({"reward_version": reward_version} if reward_version is not None else {}),
         "success": success,
         "stats": {
             "generations": generations,
@@ -22,8 +23,8 @@ def sample(reward, success, *, generations=2, tool_calls=1, completion_tokens=10
     }
 
 
-def write_rows(path, reward, success):
-    rows = [{"group": "normal", "id": "row-1", "samples": [sample(reward, success)]}]
+def write_rows(path, reward, success, reward_version=None):
+    rows = [{"group": "normal", "id": "row-1", "samples": [sample(reward, success, reward_version=reward_version)]}]
     path.write_text(json.dumps(rows), encoding="utf-8")
 
 
@@ -68,10 +69,12 @@ def test_main_writes_missing_cells_cross_seed_stats_and_result_json(tmp_path):
     text = markdown.read_text(encoding="utf-8")
     assert "| e1 | default | 20261210 | 缺 |" in text
     assert "| e0 | default | mean_reward | 0.300 | 0.141 | 2 |" in text
+    assert "| e0 | default | 20261209 | e0-20261209.json | 1 |" in text
     assert "| e1 | default | mean_reward | 0.400 | NaN | 1 |" in text
 
     data = json.loads(result.read_text(encoding="utf-8"))
     assert data["metric"] == "mean_reward"
+    assert data["reward_version"] == 1
     assert data["baseline"] == 0.2
     assert data["value"] == 0.4
     assert data["repeats"] == 1
@@ -101,3 +104,29 @@ def test_success_at_k_is_aggregated():
     assert summary["success@1"] == 0.0
     assert summary["success@2"] == 1.0
     assert math.isclose(summary["mean_reward"], 0.5)
+
+
+def test_scan_directory_rejects_mixed_reward_versions_and_names_files(tmp_path):
+    write_rows(tmp_path / "e0-20261209.json", 0.2, False, reward_version=1)
+    write_rows(tmp_path / "e1-20261209.json", 0.4, True, reward_version=2)
+    with pytest.raises(ValueError, match="e0-20261209.json.*e1-20261209.json"):
+        summarize_eval.scan_directory(tmp_path)
+
+
+def test_summarize_rows_rejects_mixed_reward_versions_inside_one_file():
+    rows = [
+        {"group": "normal", "id": "a", "samples": [sample(0.2, False, reward_version=1)]},
+        {"group": "normal", "id": "b", "samples": [sample(0.4, True, reward_version=2)]},
+    ]
+    with pytest.raises(ValueError, match="reward_version 1: 1 samples.*reward_version 2: 1 samples"):
+        summarize_eval.summarize_rows(rows)
+
+
+def test_single_explicit_reward_version_is_carried(tmp_path):
+    write_rows(tmp_path / "e0-20261209.json", 0.2, False, reward_version=2)
+    write_rows(tmp_path / "e1-20261209.json", 0.4, True, reward_version=2)
+    markdown = tmp_path / "out.md"
+    result = tmp_path / "out.json"
+    assert summarize_eval.main([str(tmp_path), "--markdown-out", str(markdown), "--json-out", str(result)]) == 0
+    assert "| e0 | default | 20261209 | e0-20261209.json | 2 |" in markdown.read_text(encoding="utf-8")
+    assert json.loads(result.read_text(encoding="utf-8"))["reward_version"] == 2

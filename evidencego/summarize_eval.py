@@ -26,6 +26,29 @@ if __package__ in (None, ""):  # 直接用 python evidencego/summarize_eval.py �
 
 FILE_RE = re.compile(r"^(?P<experiment>e\d+)(?:-t(?P<temperature>[^-]+))?-(?P<seed>\d+)\.json$")
 GENERATION_ERROR_KEY = "generation_error"
+
+
+def sample_reward_version(row: dict[str, Any], sample: dict[str, Any]) -> int:
+    """reward_version 缺欄位代表第 2 版加入前的 v1 輸出；新版可放在 row、sample 或 stats。"""
+    stats = sample.get("stats") or {}
+    value = sample.get("reward_version", row.get("reward_version", stats.get("reward_version", 1)))
+    return int(value)
+
+
+def row_reward_versions(rows: list[dict[str, Any]]) -> dict[int, int]:
+    counts: dict[int, int] = {}
+    for row in rows:
+        for sample in row["samples"]:
+            version = sample_reward_version(row, sample)
+            counts[version] = counts.get(version, 0) + 1
+    return counts
+
+
+def reward_version_counts(rows: list[dict[str, Any]]) -> dict[int, int]:
+    """保留給測試與除錯用的公開讀法。"""
+    return row_reward_versions(rows)
+
+
 CORE_METRICS = ("n", "mean_reward", "success@1", "invalid", "generation_errors")
 STAT_METRICS = (
     "mean_turns",
@@ -69,11 +92,16 @@ def summarize_rows(rows: list[dict[str, Any]]) -> dict[str, float]:
     """照 eval_runner.summarize 的口径彙整一個 output JSON，再加上 report 的 trajectory stats。"""
     if not rows:
         raise ValueError("eval result JSON has zero rows")
+    versions = row_reward_versions(rows)
+    if len(versions) != 1:
+        detail = ", ".join(f"reward_version {version}: {count} samples" for version, count in sorted(versions.items()))
+        raise ValueError(f"mixed reward_version in one eval JSON: {detail}")
     scored = [[sample for sample in row["samples"] if GENERATION_ERROR_KEY not in sample] for row in rows]
     graded = [samples for samples in scored if samples]
     num_samples = max(len(row["samples"]) for row in rows)
     out: dict[str, float] = {
         "n": float(len(rows)),
+        "reward_version": float(next(iter(versions))),
         "mean_reward": mean_or_nan([statistics.fmean(sample["reward"] for sample in samples) for samples in graded]),
         "success@1": mean_or_nan([float(samples[0]["success"]) for samples in graded]),
         "invalid": float(sum(1 for row in rows for sample in row["samples"] if "error" in sample)),
@@ -114,6 +142,16 @@ def scan_directory(directory: Path) -> dict[tuple[str, str | None, int], dict[st
         entries[key] = parsed
     if not entries:
         raise ValueError(f"{directory} has no eval JSON files named like e0-20261209.json")
+    by_version: dict[float, list[str]] = {}
+    for parsed in entries.values():
+        version = parsed["summary"]["reward_version"]
+        by_version.setdefault(version, []).append(parsed["path"].name)
+    if len(by_version) != 1:
+        detail = "; ".join(
+            f"reward_version {int(version)}: {', '.join(sorted(names))}"
+            for version, names in sorted(by_version.items())
+        )
+        raise ValueError(f"mixed reward_version in eval directory {directory}: {detail}")
     return entries
 
 
@@ -196,8 +234,8 @@ def markdown_report(
     lines = [
         "# EvidenceGo eval summary",
         "",
-        "| experiment | temperature | seed | file | " + " | ".join(metrics) + " |",
-        "|---|---|---:|---|" + "---:|" * len(metrics),
+        "| experiment | temperature | seed | file | reward_version | " + " | ".join(metrics) + " |",
+        "|---|---|---:|---|---:|" + "---:|" * len(metrics),
     ]
     for temperature, seed in conditions:
         for experiment in experiments:
@@ -205,12 +243,14 @@ def markdown_report(
             entry = entries.get(key)
             if entry is None:
                 cells = ["缺"] * len(metrics)
+                version_cell = "缺"
                 file_cell = "缺"
             else:
                 cells = [format_metric(entry["summary"].get(name), name) for name in metrics]
+                version_cell = str(int(entry["summary"]["reward_version"]))
                 file_cell = entry["path"].name
             lines.append(
-                f"| {experiment} | {temperature_label(temperature)} | {seed} | {file_cell} | "
+                f"| {experiment} | {temperature_label(temperature)} | {seed} | {file_cell} | {version_cell} | "
                 + " | ".join(cells)
                 + " |"
             )
@@ -277,9 +317,11 @@ def result_block(
             paired.append((seed, temperature, point["baseline"], point["value"]))
     seeds = sorted({seed for seed, _, _, _ in paired})
     temperatures = sorted({temperature_label(temperature) for _, temperature, _, _ in paired})
+    reward_version = int(next(iter({entry["summary"]["reward_version"] for entry in entries.values()})))
     return {
         "metric": "mean_reward",
         "unit": "mean episode reward",
+        "reward_version": reward_version,
         "baseline": statistics.fmean(point[2] for point in paired) if paired else None,
         "value": statistics.fmean(point[3] for point in paired) if paired else None,
         "repeats": len(paired) if paired else None,

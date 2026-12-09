@@ -48,13 +48,18 @@ TABLES = (
 
 def summarize(runs: list[dict[str, Any]]) -> dict[str, float]:
     count = len(runs)
+    versions = Counter(run["grade"]["reward_version"] for run in runs)
+    if len(versions) != 1:
+        detail = ", ".join(f"reward_version {version}: {number} runs" for version, number in sorted(versions.items()))
+        raise ValueError(f"mixed reward_version in one summary: {detail}")
+    reward_version = next(iter(versions))
 
     def mean(values: list[float]) -> float:
         return sum(values) / count
 
     return {
         "n": count,
-        "reward_version": max(run["grade"]["reward_version"] for run in runs),
+        "reward_version": reward_version,
         "objective": mean([run["grade"]["objective"] for run in runs]),
         "raw_reward": mean([run["grade"]["raw_reward"] for run in runs]),
         **{name: mean([run["grade"]["components"][name] for run in runs]) for name in COMPONENTS},
