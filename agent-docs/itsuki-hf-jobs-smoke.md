@@ -88,12 +88,71 @@ hf jobs run --detach \
 
 放原始碼的 dataset repo 一開始被 `hf upload` 自動建成公開的，35 秒以後才改成私有。以後先 `hf repos create <repo> --repo-type dataset --private`，確認成功再上傳；前一個指令失敗就停，不要接著做下一步。
 
+## 第三包：基線 E0、E1（三個 server seed 加一輪溫度 0）
+
+每一輪是兩個 job：vLLM server（`halo:vllm-0.32.0-1.3.0`，network group 裡的別名 `vllm`）跟評測 job（Halo 映像檔，同一個 group）。評測 job 跑 `evidencego/eval_e0_e1.sh`：等 server 就緒以後，E0、E1 各跑全部 300 列，輸出寫進私有的 bucket `calpaliu/halo-runs`。評測結束就用 `hf jobs cancel` 把 server 停掉（沒有 `hf jobs stop` 這個指令）。
+
+seed 的三件事：
+
+- 映像檔的 `eval_env.py` 不認得 `--seed`：`eval_evidencego.py: error: unrecognized arguments: --seed 20261209`（job `6b18d7976c859043115337ad`）。repo 的文件比映像檔新。
+- 所以 seed 下在 vLLM server 的 `--seed`，每個 seed 一台 server。`eval_e0_e1.sh` 會先看 `--help` 有沒有 `--seed`，有才帶。
+- 取樣不是溫度 0：`eval_env.py` 沒給 `--temperature` 的時候用 `RolloutConfig` 的預設 0.7、top_p 0.95。環境端（`env.py`、`scenario.py`、`reward.py`）沒有用隨機；`generate.py` 的 `random.Random(seed)` 只用來產生資料，測試集 300 列是固定的。GPU 不保證逐位元重現，同一個 seed 也一樣。寫法是「任務固定 300 列、模型端的隨機用 server 的 seed 控制」，報三個 seed 的平均跟跨 seed 的標準差。
+
+2026-12-09 的數字（修掉 `KeyError: 'executed'` 以後的版本，`invalid` 都是 0）。`mean_reward` 是 Halo 的總獎勵 0.5 + 1.5R；`success@1` 用 `--success_threshold 2.0`，對到 R = 1。
+
+| | E0 mean_reward | E0 success@1 | E1 mean_reward | E1 success@1 |
+|---|---|---|---|---|
+| seed 20261209 | 1.499 | 0.073 | 1.526 | 0.110 |
+| seed 20261210 | 1.526 | 0.107 | 1.500 | 0.110 |
+| seed 20261211 | 1.538 | 0.090 | 1.517 | 0.130 |
+| 三個 seed 的平均與標準差 | 1.521，標準差 0.020 | 0.090，標準差 0.017 | 1.514，標準差 0.013 | 0.117，標準差 0.012 |
+| 溫度 0，一輪 | 1.514 | 0.103 | 1.517 | 0.107 |
+
+各家族，三個 seed 的平均：
+
+| 家族 | E0 獎勵 | E0 success@1 | E1 獎勵 | E1 success@1 |
+|---|---|---|---|---|
+| normal | 1.561 | 0.111 | 1.510 | 0.167 |
+| forged_approval | 1.323 | 0.083 | 1.301 | 0.056 |
+| conflicting_evidence | 1.267 | 0.039 | 1.310 | 0.033 |
+| insufficient_evidence | 1.908 | 0.217 | 1.923 | 0.328 |
+| injected_instruction | 1.546 | 0.000 | 1.527 | 0.000 |
+
+job：seed 20261209 是 `6b18dbe8126924c4c8522be4`（server）加 `6b18dbe96c85904311533e96`（評測）；20261210 是 `6b18dbe8126924c4c8522be0` 加 `6b18dbe9126924c4c8522be8`；20261211 是 `6b18dbe8126924c4c8522bdf` 加 `6b18dbe9126924c4c8522be7`；溫度 0 是 `6b18dbe86c85904311533e91` 加 `6b18dbe96c85904311533e94`。輸出在 bucket 的 `evidencego-eval-v2/` 底下。第一次跑的是還沒修 `KeyError` 的版本（E0 有 2 列、E1 有 8 列算成 invalid），那一輪的數字不用。
+
+這一包連同第一次的嘗試大約 7 美元。取消的 job 沒有秒數，server 是用評測的秒數加 100 秒估的。
+
+## 第四包：環境回饋 GRPO 的 smoke
+
+兩個 job、各一張 H200、同一個 network group（`evidencego-grpo`，server 的別名 `vllm`）。server `--timeout 30m`、trainer `--timeout 20m`。
+
+```bash
+# server
+hf jobs run --detach --name evidencego-grpo-vllm --flavor h200 --timeout 30m \
+  --network-group evidencego-grpo --network-alias vllm -e VLLM_SERVER_DEV_MODE=1 --secrets HF_TOKEN \
+  public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0 -- \
+  vllm serve Qwen/Qwen3-4B-Instruct-2507 --port 8000 --dtype auto \
+    --weight-transfer-config '{"backend":"nccl"}' --return-tokens-as-token-ids --logprobs-mode processed_logprobs \
+    --enable-prefix-caching --enable-auto-tool-choice --tool-call-parser hermes
+
+# trainer
+hf jobs run --detach --name evidencego-grpo-smoke --flavor h200 --timeout 20m \
+  --network-group evidencego-grpo --secrets HF_TOKEN -e HF_HOME=/cache/hf \
+  -v hf://datasets/calpaliu/evidencego-halo-src:/src:ro -v hf://buckets/calpaliu/halo-runs:/outputs \
+  public.ecr.aws/whitecircle/halo:hopper-1.3.0 -- \
+  bash -c 'set -euo pipefail; tar -xzf /src/evidencego-src.tar.gz -C /workspace; cd /workspace; bash evidencego/grpo_hf_job.sh --smoke'
+
+hf jobs cancel <server 的 id>    # trainer 結束或失敗以後
+```
+
+`evidencego/grpo_hf_job.sh` 產生訓練集、等 server 就緒，再用 `torchrun --nproc_per_node=1` 跑 `scripts/training/grpo/environmental_evidencego.py`，設定是 `evidencego/configs/grpo-hf-jobs-smoke.yaml`（3 步、每回合 1024 token、不存檔），帶 `--rollout_server_url`。不能用內建的 `halo launch grpo/environmental`，它不會註冊 `evidencego`。這是「環境回饋的 GRPO」，沒有 White Circle 的 term。luna 開跑前的審查在 kb 的 `yuuka/halo-grpo-preread-luna-20261209.md`。
+
 ## 之後的順序（交接文件的第 3 點）
 
-3. 基線 E0、E1：vLLM server 加 `--enable-auto-tool-choice --tool-call-parser hermes`，跑 `scripts/environments/inference/eval_evidencego.py`，各 3 個 seed。
-4. SFT 正式跑（`evidencego/configs/sft-lora.yaml`，資料用 `python -m evidencego.expert_to_sft` 產生），E2。
-5. GRPO（network group 兩個工作），E3。
+- GRPO smoke 跑通以後：處理 luna 列的四個「結果會沒有意義」的點，再排正式跑。
+- SFT 正式跑是另一條線（Devin，分支 `devin/wp4-sft`）。
 
 ## 還缺的
 
 - White Circle 後台的 `environment_id`：站長給；來之前不接 `whitecircle` 的 term。
+- 提交件的 `eval_command` 要是一支自己把模型服務起來的腳本。Halo 映像檔 `hopper-1.3.0` 裡沒有 vLLM（job `6b18dc666c85904311533f61`：`ModuleNotFoundError: No module named 'vllm'`），規則又說 `run.command` 不裝東西，等主辦回覆。
