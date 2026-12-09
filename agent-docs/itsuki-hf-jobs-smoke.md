@@ -79,6 +79,15 @@ hf jobs run --detach \
 
 映像檔故意把 pytest 移掉了，所以先裝回去。看結果用 `hf jobs logs <id>`。
 
+| job | id | 結果 | 執行秒數 | 花費 |
+|---|---|---|---|---|
+| evidencego-pytest | 6b18d52c126924c4c852216c | 5 failed、44 passed：`EvidenceGoEnvironment._episode` 跟 Halo 基底的同名方法撞名 | 24 | 0.03 美元 |
+| evidencego-pytest-2 | 6b18d5da126924c4c85122b8 | 改名成 `_evidencego_episode` 以後 49 passed in 13.50s | 30 | 0.04 美元 |
+
+到這裡總共 256 秒、0.36 美元。
+
+放原始碼的 dataset repo 一開始被 `hf upload` 自動建成公開的，35 秒以後才改成私有。以後先 `hf repos create <repo> --repo-type dataset --private`，確認成功再上傳；前一個指令失敗就停，不要接著做下一步。
+
 ## 之後的順序（交接文件的第 3 點）
 
 3. 基線 E0、E1：vLLM server 加 `--enable-auto-tool-choice --tool-call-parser hermes`，跑 `scripts/environments/inference/eval_evidencego.py`，各 3 個 seed。
