@@ -197,3 +197,17 @@ def test_transformers_server_parses_hermes_tool_calls_and_names_the_cut() -> Non
 
     broken = serve_transformers.completion(body, '<tool_call>{"name": "x", "arguments": }</tool_call>', [1], 1)
     assert broken["choices"][0]["message"]["tool_calls"] is None  # 壞掉的呼叫不硬湊，照 vLLM 的作法當一般的文字
+
+
+def test_transformers_server_spells_out_sampling_like_vllm() -> None:
+    # 不帶的話 generate 會吃模型自己的 generation_config（do_sample、top_k 20、top_p 0.8）
+    assert serve_transformers.sampling_kwargs([0, 0, None]) == {"do_sample": False}
+    assert serve_transformers.sampling_kwargs([0.7, 0.7]) == {
+        "do_sample": True,
+        "temperature": 0.7,
+        "top_p": 1.0,
+        "top_k": 0,
+    }
+    body = {"model": "e2b", "max_tokens": 4}
+    cut = serve_transformers.completion(body, '<tool_call>{"name": "x", "arguments": {}}</tool_call>', [1, 2, 3, 4], 1)
+    assert cut["choices"][0]["finish_reason"] == "length"  # 撞上限的回合即使有完整的工具呼叫也算 length

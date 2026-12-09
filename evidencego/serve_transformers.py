@@ -7,7 +7,8 @@
 `max_tokens`）。模板用釘住的那一份（`evidencego/chat_templates/qwen3-instruct-2507.jinja`），跟訓練、vLLM 一樣。
 同時進來的請求湊成一批一起生（最多 `--batch` 個，最多等 `--wait-ms` 毫秒）。一批用同一個溫度：一批裡有要取樣的
 就整批取樣，所以一次評測只用一個溫度。工具呼叫吃 Qwen3 的 `<tool_call>{"name": …, "arguments": {…}}</tool_call>`。
-沒有 KV cache 跨請求留著，每一回合都重算整個對話。
+沒有 KV cache 跨請求留著，每一回合都重算整個對話。取樣的參數每一個都明寫（`sampling_kwargs`）。
+被切斷、JSON 不完整的工具呼叫不救，當一般的文字；vLLM 的 hermes 剖析器會救回來。
 """
 
 from __future__ import annotations
@@ -34,6 +35,18 @@ def check_template() -> str:
     if not digest.startswith(TEMPLATE_SHA256):
         raise SystemExit(f"模板的 sha256 是 {digest}，不是釘住的那一份（{TEMPLATE_SHA256}…）")
     return text
+
+
+def sampling_kwargs(temperatures: list) -> dict:
+    """跟評測用的 vLLM 一樣：溫度 0 是貪心，其他溫度取樣而且沒有 top_k、top_p 是 1.0。
+
+    每一個都明寫。不帶的話 `generate` 會吃模型自己的 generation_config（Qwen3-4B-Instruct-2507 的是
+    do_sample、temperature 0.7、top_k 20、top_p 0.8），評審量到的就跟我們的表對不起來。
+    """
+    sampled = [float(t) for t in temperatures if t not in (None, 0)]
+    if not sampled:
+        return {"do_sample": False}
+    return {"do_sample": True, "temperature": max(sampled), "top_p": 1.0, "top_k": 0}
 
 
 def cap_of(body: dict) -> int:
@@ -63,7 +76,8 @@ def parse_tool_calls(text: str) -> list[dict]:
 def completion(body: dict, text: str, token_ids: list[int], prompt_tokens: int) -> dict:
     calls = parse_tool_calls(text)
     content = TOOL_CALL.sub("", text).strip() or None
-    finish = "tool_calls" if calls else "length" if len(token_ids) >= cap_of(body) else "stop"
+    # 撞上限又剛好有完整的工具呼叫也算 length（vLLM 是這樣）：被切斷的那一回合不算寫完
+    finish = "length" if len(token_ids) >= cap_of(body) else "tool_calls" if calls else "stop"
     return {
         "id": "chatcmpl-transformers",
         "object": "chat.completion",
@@ -144,11 +158,7 @@ class Engine:
             texts.append(prompt)
             lengths.append(len(self.tokenizer(prompt, add_special_tokens=False)["input_ids"]))
         encoded = self.tokenizer(texts, add_special_tokens=False, padding=True, return_tensors="pt")
-        temperatures = [item["body"].get("temperature") for item in batch]
-        kwargs = {}
-        sampled = [float(t) for t in temperatures if t not in (None, 0)]
-        if sampled:
-            kwargs = {"do_sample": True, "temperature": max(sampled), "top_p": 1.0}
+        kwargs = sampling_kwargs([item["body"].get("temperature") for item in batch])
         with torch.inference_mode():
             out = self.model.generate(
                 **encoded,
