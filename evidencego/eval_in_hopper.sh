@@ -140,6 +140,7 @@ python -m evidencego.judge_summary "$STEM.jsonl" --budget-s "$BUDGET_S" --expect
   head -n 1 "$RUN/summary.txt"
   tail -n +2 "$RUN/summary.txt"
   echo "[judge] halo 載自 $HALO_WHERE；$SEED_NOTE"
+  grep -m1 '伺服器的上限' "$RUN/run.log" || echo "[judge] 用的是別人的端點（EVAL_BASE_URL），沒有我們的伺服器"
   echo "[judge] 評測自己的輸出跟伺服器的 log 在 $RUN（run.log、server.log）"
 } >&3
 exit 0

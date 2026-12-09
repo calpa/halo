@@ -140,6 +140,34 @@ def row_budget(gpu_bytes: int, kv_bytes_per_token: int) -> int:
     return max(1, int(gpu_bytes * KV_SHARE // (ROW_TOKENS * kv_bytes_per_token)))
 
 
+ATTENTIONS = ("flash_attention_2", "sdpa", "eager")
+
+
+def load_model(name: str):
+    """依序試 flash_attention_2、sdpa、eager，載進來以後先生兩個 token 確定那張卡真的跑得動，回傳（模型, 用到哪一個）。
+
+    評審的硬體有 RTX 6000 PRO（Blackwell），flash_attn 在那張卡上可能沒有 kernel：載模型的時候不一定會丟例外，
+    第一次生才會。所以每一種都先試生，不行就釋放、換下一個。
+    """
+    import torch  # noqa: PLC0415
+    from transformers import AutoModelForCausalLM  # noqa: PLC0415
+
+    for attention in ATTENTIONS:
+        model = None
+        try:
+            model = AutoModelForCausalLM.from_pretrained(name, dtype="bfloat16", attn_implementation=attention)
+            model.to("cuda").eval()
+            with torch.inference_mode():
+                model.generate(torch.tensor([[1, 2, 3, 4, 5]], device="cuda"), max_new_tokens=2, do_sample=False)
+            sys.stderr.write(f"[serve] attention 用 {attention}\n")
+            return model, attention
+        except Exception as error:
+            sys.stderr.write(f"[serve] attention {attention} 不行（{error!r}"[:400] + "），換下一個\n")
+            del model
+            torch.cuda.empty_cache()
+    raise SystemExit(f"三種 attention（{'、'.join(ATTENTIONS)}）在這張卡上都跑不起來")
+
+
 class Batch:
     """一起生的一組請求：補在左邊的輸入、到現在為止每一列生出的 token、還有哪幾列在等。"""
 
@@ -168,7 +196,7 @@ class Engine:
     ) -> None:
         # torch 跟 transformers 在這裡才 import：測試只 import 這個模組的純函式，機器上不必裝 torch
         import torch  # noqa: PLC0415
-        from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415
+        from transformers import AutoTokenizer  # noqa: PLC0415
 
         self.torch = torch
         self.name = name
@@ -183,10 +211,7 @@ class Engine:
         self.tokenizer.padding_side = "left"  # 新的 token 接在右邊，補的放左邊
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
-        self.model = AutoModelForCausalLM.from_pretrained(
-            model, dtype="bfloat16", attn_implementation="flash_attention_2"
-        )
-        self.model.to("cuda").eval()
+        self.model, self.attention = load_model(model)
         if seed is not None:  # 取樣的亂數種子（一次下在啟動的時候；一批一起生，沒辦法逐請求下種子）
             torch.manual_seed(seed)
         config = self.model.config
@@ -209,6 +234,8 @@ class Engine:
         gib = 2**30
         return {
             "gpu_total_gib": round(self.gpu_bytes / gib, 1),
+            "gpu": self.torch.cuda.get_device_name(0),
+            "attention": self.attention,
             "kv_budget_gib": round(self.gpu_bytes * KV_SHARE / gib, 1),
             "rows_total": self.rows_total,
             "batch": self.batch,
