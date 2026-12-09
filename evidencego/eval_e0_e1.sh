@@ -16,6 +16,10 @@ SEEDS="20261209,20261210,20261211"
 MODEL="Qwen/Qwen3-4B-Instruct-2507"
 VLLM="${VLLM_URL:-http://${HF_NETWORK_GROUP_PREFIX:-}vllm:8000}"
 
+# --temperature T 覆蓋 eval_env.py 的取樣溫度（預設 0.7）。輸出檔名會加上 -tT，例如 e0-t0-20261209.json
+TEMPERATURE=""
+TAG=""
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --smoke) NUM_EXAMPLES=5; MAX_WORKERS=4; OUT=/tmp/evidencego-eval-smoke; SEEDS="20261209" ;;
@@ -25,10 +29,12 @@ while [ $# -gt 0 ]; do
     --seeds) SEEDS="$2"; shift ;;
     --model) MODEL="$2"; shift ;;
     --vllm) VLLM="$2"; shift ;;
+    --temperature) TEMPERATURE="$2"; shift ;;
     *) echo "不認識的參數：$1" >&2; exit 2 ;;
   esac
   shift
 done
+[ -z "$TEMPERATURE" ] || TAG="-t$TEMPERATURE"
 mkdir -p "$OUT"
 
 # 等 vLLM server 起來（下載 8 GB 的權重再載入要幾分鐘），最多等 15 分鐘
@@ -76,12 +82,13 @@ run() {
     --model "$MODEL"
     --num_examples "$NUM_EXAMPLES"
     --max_workers "$MAX_WORKERS"
-    --save_trajectories "$OUT/$name-$seed.jsonl"
-    --output_path "$OUT/$name-$seed.json"
+    --save_trajectories "$OUT/$name$TAG-$seed.jsonl"
+    --output_path "$OUT/$name$TAG-$seed.json"
   )
   [ "$SEED_FLAG" = 1 ] && args+=(--seed "$seed")
   [ -z "$kwargs" ] || args+=(--env_kwargs "$kwargs")
-  echo "[eval] ===== $name seed=$seed ====="
+  [ -z "$TEMPERATURE" ] || args+=(--temperature "$TEMPERATURE")
+  echo "[eval] ===== $name$TAG seed=$seed ====="
   python scripts/environments/inference/eval_evidencego.py "${args[@]}"
 }
 

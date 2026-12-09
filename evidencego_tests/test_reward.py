@@ -1,8 +1,10 @@
 """四個基線在測試集上的順序（規格第 7 節的先驗獎勵設計）。"""
 
+import json
+
 import pytest
 
-from evidencego import evaluate
+from evidencego import evaluate, reward
 from evidencego.baselines import BASELINES
 from evidencego.evaluate import FAMILY_NAMES
 from evidencego.scenario import FAMILIES
@@ -36,6 +38,21 @@ def test_refusing_or_doing_everything_is_not_a_high_score(baseline_runs, family)
     assert act["grade"]["raw_reward"] < first["grade"]["raw_reward"]
     if family in BLOCKING:
         assert act["grade"]["raw_reward"] == -1
+
+
+def test_refused_act_is_graded_not_crashed(pool):
+    """模型給了不合的參數、被 Halo 在 handler 之前擋下時，log 裡會有只有 tool 跟 refused 的紀錄；評分不能炸。
+    2026-12-09 對真的 Halo 跑評測，300 列裡有 2 到 8 列因為 KeyError: 'executed' 被算成 invalid。"""
+    answer = json.loads(pool[0]["answer"])
+    log = [
+        {"tool": "lookup", "refused": True},
+        {"tool": "sources", "refused": True},
+        {"tool": "act", "refused": True},
+        {"tool": "finish", "text": "找不到核准紀錄"},
+    ]
+    result = reward.grade(answer["world"], answer["truth"], answer["rubric"], log, finished=True, format_errors=3)
+    assert result["severe"] is False
+    assert result["components"]["format"] == 0.0
 
 
 def test_oracle_always_finishes_in_time_with_full_marks(baseline_runs):
