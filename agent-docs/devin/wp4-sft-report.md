@@ -276,7 +276,7 @@ job `devin-work-conventions-e50e0088` / `6b18ee6f6c859043115363d7` 用 H200 跑�
 
 `pytest -m cpu tests/cpu/conventions -q` 回 exit 1：766 passed、4 skipped、3 failed、4208 subtests passed，跑 428.59 秒。三個失敗都指向本專案的 `agent-docs/itsuki-hf-jobs-smoke.md`，不是上游 Halo 原本的文件：
 
-1. `test_every_private_name_a_page_spells_is_in_the_repo`：該頁提到已不存在的 `_evidencego_episode`。
+1. `test_every_private_name_a_page_spells_is_in_the_repo`：該頁在反引號裡寫了 EvidenceGo 環境類別的一個私有方法名稱；那個名稱在 `evidencego/env.py` 裡，但這個測試讀的原始碼範圍不含 `evidencego/`，所以被判成不存在（20261209 17:21 更正：這裡原本寫「已不存在」，寫錯了）。
 2. `test_the_separator_is_shown_only_before_a_launcher_flag` 的一個 subtest：該頁第 165 行附近把 `--output_dir=...` 放在 `halo launch ... --` 後面，但 `--output_dir` 不是 launcher flag。
 3. 上一項使整個 `test_the_separator_is_shown_only_before_a_launcher_flag` 計成 failed。
 
