@@ -54,6 +54,14 @@ PY
 # 映像檔本來就有 PYTHONPATH=/workspace；在別的地方跑的時候，也讓 repo 根目錄 import 得到（wrapper 會 import evidencego）
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 
+# Halo 1.3.0 映像檔裡的 eval_env.py 還沒有 --seed（repo 的文件比映像檔新）：有才帶，沒有就用伺服器端的亂數
+SEED_FLAG=0
+if python scripts/environments/inference/eval_evidencego.py --help 2>/dev/null | grep -q -- '--seed'; then
+  SEED_FLAG=1
+else
+  echo "[eval] 這個 Halo 的 eval_env.py 沒有 --seed：每個 seed 名稱只是一次重複執行，取樣不可重現" >&2
+fi
+
 run() {
   # run <名稱> <seed> [env_kwargs]
   local name="$1" seed="$2" kwargs="${3:-}"
@@ -68,10 +76,10 @@ run() {
     --model "$MODEL"
     --num_examples "$NUM_EXAMPLES"
     --max_workers "$MAX_WORKERS"
-    --seed "$seed"
     --save_trajectories "$OUT/$name-$seed.jsonl"
     --output_path "$OUT/$name-$seed.json"
   )
+  [ "$SEED_FLAG" = 1 ] && args+=(--seed "$seed")
   [ -z "$kwargs" ] || args+=(--env_kwargs "$kwargs")
   echo "[eval] ===== $name seed=$seed ====="
   python scripts/environments/inference/eval_evidencego.py "${args[@]}"
