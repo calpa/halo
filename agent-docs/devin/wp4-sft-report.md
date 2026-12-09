@@ -122,6 +122,16 @@ loss 從第 1 step 的 1.872 降到第 128 step 的 0.02858。末段幾步是：
 
 Trainer 最後回報：`train_loss` 0.2014。這是整段訓練的平均，不是最後一步的 loss。最終 `eval_loss` 是 0.02998，`eval_mean_token_accuracy` 是 0.9891。正式跑看到與 smoke 同類的 warning，沒有 OOM、NaN、NCCL 錯誤或 timeout。
 
+### `eval_loss` 的時刻
+
+`evidencego/configs/sft-lora.yaml` 設 `eval_strategy: steps`、`eval_steps: 500`；一個 epoch 只有 128 個 optimizer step，所以訓練中間沒有碰到第 500 step，也就沒有中間評估。`trainer_state.json` 的 `log_history` 有 129 筆，含 `eval_loss` 的只有一筆，排在 step 128 的訓練 log 後面：
+
+```json
+{"epoch": 1.0, "eval_entropy": 0.05666841606369603, "eval_loss": 0.02997751161456108, "eval_mean_token_accuracy": 0.9890715486643004, "eval_model_preparation_time": 0.0144, "eval_num_attended_tokens_seen": 6638886.0, "eval_runtime": 1.5855, "eval_samples_per_second": 12.614, "eval_steps_per_second": 3.154, "num_unmasked_output_tokens_seen": 1115701, "parallelism/dp_size": 1, "step": 128}
+```
+
+所以 0.02998 是訓練結束時、step 128 / epoch 1.0 那次評估，不是訓練中間某一次的值。
+
 ## Adapter 位置與檢查
 
 Adapter 目錄：
@@ -232,9 +242,48 @@ bucket `calpaliu/halo-runs` 以唯讀掛在 `/outputs`。`--max-lora-rank 64` �
 - vLLM log 提醒不同 LoRA tokenizer 的支持已 deprecated，並說預設用基底模型 tokenizer。這次 probe 沒有因此失敗；目前沒有比對 adapter 跟基底 tokenizer 是否逐位相同。
 - 這只是服務與格式 probe，不是 EvidenceGo 300 列評測。正式的 E2 數字要等 `work` 併入 reward version 2 以後再跑。
 
+
+### 5 列管線 smoke（reward v1，非正式）
+
+在 reward v2 併入前，我用 `devin-e2-smoke-20261209` network group 跑過 5 列管線 smoke。vLLM job `6b18eaad126924c4c8524991` 能載入 `evidencego-sft`，eval job `6b18eaad126924c4c8524993` 能連到 network alias，bucket 也寫出了 `devin-e2/smoke-v1/e0-t0-20261209.json` 與 `.jsonl`。這證明 alias 與 bucket 寫入路徑可行。
+
+這次 smoke 在 e0 寫出後、E1 還沒跑時被我取消，因為兩個 H200 job 的錶定花費接近站長給的 1 美元上限。取消造成輸出裡 4 列帶 `APIConnectionError`，所以它不是品質數字。canceled job 的 inspect 不回 `durations`；用 started 到取消附近的 wall time 估上限，兩支各約 6 分鐘，合計約 1.0 美元。這個數字是上限估算，不是 Hugging Face 回傳的計費秒數。
+
+### 正式 E2 嘗試（reward v2）
+
+我先犯過一次協定錯誤：用單一 vLLM seed 20261209 跑三個重複 seed，而且三個都設 temperature 0。發現後在產出前取消。這個錯誤的 vLLM job 是 `6b18ec37126924c4c8524bc0`，eval job 是 `6b18ec386c859043115360ec`。兩支各跑約 16 分鐘上限，合計約 2.7 美元；同樣因 canceled job 沒有 billing duration，這是 wall-time 上限估算。
+
+之後按正確協定重跑：三個預設溫度 seed（20261209、20261210、20261211）各有一個 vLLM server，另加一輪 seed 20261209、temperature 0；四個 network group 各自有獨立 server，server seed 與 eval seed 相同。eval 全部用 LoRA 別名 `evidencego-sft`、300 列、`--max-workers 128`，輸出目錄是 `hf://buckets/calpaliu/halo-runs/devin-e2/formal-v2/`。
+
+正確協定的 job：
+
+| seed / temperature | vLLM job | eval job |
+|---|---|---|
+| 20261209 / 0.7 | `6b18f03b6c8590431153668e` | `6b18f04b126924c4c85250c3` |
+| 20261210 / 0.7 | `6b18f03d126924c4c85250b8` | `6b18f04c6c8590431153669b` |
+| 20261211 / 0.7 | `6b18f03f6c85904311536691` | `6b18f04d6c8590431153669d` |
+| 20261209 / 0 | `6b18f040126924c4c85250bb` | `6b18f04e126924c4c85250c9` |
+
+這八支 job 跑了約 10 分 6 秒到 10 分 25 秒後，我在產出前全部取消。canceled job 一樣沒有 billing duration；用列表當時的 runtime 計算，八支合計約 82.7 job-minute，上限約 6.9 美元。加上前一次協定錯誤的約 2.7 美元，正式 E2 兩輪已接近 9.6 美元；繼續跑會超過這包 11 美元上限，所以停止。cpu-upgrade eval 不能放進 H200 network group，Hugging Face 回 `Flavor 'cpu-upgrade' ... is not available where network group ... already runs`，所以 eval 也只能用 H200。
+
+沒有正式 E2 數字。取消時四個 eval 都還在第一個 e0 300 列檔案之前，`devin-e2/formal-v2/` 沒有任何 JSON。值得記下的運行訊號是：seed 20261209 server 在 128 concurrency 下到過 `Running: 128 reqs`、generation throughput 約 6,800 tokens/s，但 KV cache usage 先到 99.6%，且到取消前約有 1,852 個 chat completion response 與 300 次 Hermes parser error；temperature 0 server約有 1,307 個 response 與 191 次 parser error。這表示 SFT adapter 在 EvidenceGo 多輪評測裡生成很慢且常有格式解析失敗，但沒有完成檔，不能推算 reward 或 success。
+
+### `origin/work` 慣例檢查
+
+job `devin-work-conventions-e50e0088` / `6b18ee6f6c859043115363d7` 用 H200 跑了 7 分 31 秒，約 0.626 美元。輸出在 `devin-e2/conventions-e50e0088/`。
+
+`ruff check .` 回 exit 1，共 1,800 個 error，全部在 `tutorials/` 的上游 PyTorch tutorial 檔；非 tutorial 檔案是 0 個。`evidencego/`、`halo/tools/`、`tests/cpu/test_traj_pack.py` 與這條線的 wrapper 都沒有 ruff error。
+
+`pytest -m cpu tests/cpu/conventions -q` 回 exit 1：766 passed、4 skipped、3 failed、4208 subtests passed，跑 428.59 秒。三個失敗都指向本專案的 `agent-docs/itsuki-hf-jobs-smoke.md`，不是上游 Halo 原本的文件：
+
+1. `test_every_private_name_a_page_spells_is_in_the_repo`：該頁提到已不存在的 `_evidencego_episode`。
+2. `test_the_separator_is_shown_only_before_a_launcher_flag` 的一個 subtest：該頁第 165 行附近把 `--output_dir=...` 放在 `halo launch ... --` 後面，但 `--output_dir` 不是 launcher flag。
+3. 上一項使整個 `test_the_separator_is_shown_only_before_a_launcher_flag` 計成 failed。
+
 ## 交接
 
-- 分支：`devin/wp4-sft`
-- HEAD：本節 commit 後的 `devin/wp4-sft` tip；精確 SHA 附在 `hc send` 完成回報。
-- E2 的 model 名稱用 `evidencego-sft`。vLLM server 指令要帶 `--enable-lora --max-lora-rank 64 --lora-modules evidencego-sft=/outputs/devin-sft/e2-qwen3-4b-lora-20261209/checkpoint-128 --chat-template /outputs/devin-sft/e2-qwen3-4b-lora-20261209/checkpoint-128/chat_template.jinja`。
-- 第二步等通知再做：先 `git fetch origin work` 並 rebase，再照 `evidencego/eval_e0_e1.sh` 跑 5 列 smoke 與正式 E2；輸出只放 `devin-e2/`。
+- 分支：`devin/wp4-sft`，目前先對齊歷史改寫後的 `origin/work` / `origin/devin/wp4-sft`：`15f66bc595f956aaed6a1c90d1e19ea2f9b36b85`。
+- 測試集已按站長指令用產生器重建到 `evidencego_data/test.jsonl`，sha256 是 `817896827b083fd8329f6d3db1a8734e076deca0559d6b0ce67a1e237f105c89`；它是 untracked 過渡檔，沒有 commit。
+- `eval_loss` 0.02998 是訓練結束時 step 128 / epoch 1.0 的一次評估；trainer log 引文在上面。
+- 正式 E2 沒有完成，原因是 SFT adapter 的 300 列多輪評測在 128 concurrency 下仍太慢，繼續跑會超出 11 美元上限。不要覆蓋 `devin-sft/e2-qwen3-4b-lora-20261209/checkpoint-128`。
+- 若要再跑，先決定新的成本上限或改變評測策略；不能再假設 base model 3 到 4 分鐘一個 seed 的成本適用於這個 adapter。
