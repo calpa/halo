@@ -355,9 +355,10 @@ def test_a_broken_halo_installation_fails_loudly(tmp_path):
     (tmp_path / "halo" / "__init__.py").write_text("", encoding="utf-8")
     broken = subprocess.run(
         [sys.executable, "-c", "import evidencego.env"],
-        env={**os.environ, "EVIDENCEGO_HALO": "", "PYTHONPATH": os.pathsep.join([str(ROOT), str(tmp_path)])},
+        env={**os.environ, "EVIDENCEGO_HALO": "", "PYTHONPATH": os.pathsep.join([str(tmp_path), str(ROOT)])},
         capture_output=True,
         text=True,
+        cwd=tmp_path,
     )
     assert broken.returncode != 0 and "No module named 'halo.environments'" in broken.stderr
     fresh = subprocess.run(
@@ -373,7 +374,7 @@ def test_force_stub_overrides_a_present_halo(tmp_path):
     """EVIDENCEGO_HALO=stub：找得到 halo 也用 stub；沒設的話找得到就用本尊，import 不到就大聲失敗。"""
     (tmp_path / "halo").mkdir()
     (tmp_path / "halo" / "__init__.py").write_text("", encoding="utf-8")
-    base = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), str(tmp_path)])}
+    base = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), str(ROOT)])}
     forced = subprocess.run(
         [sys.executable, "-c", "import evidencego.env as e; print(e.HAVE_HALO, e.EnvironmentBase.__module__)"],
         env={**base, "EVIDENCEGO_HALO": "stub"},
@@ -386,5 +387,6 @@ def test_force_stub_overrides_a_present_halo(tmp_path):
         env={**base, "EVIDENCEGO_HALO": ""},
         capture_output=True,
         text=True,
+        cwd=tmp_path,
     )
     assert loud.returncode != 0 and "No module named 'halo.environments'" in loud.stderr

@@ -1,0 +1,74 @@
+# Environmental GRPO for EvidenceGo on Qwen3-4B-Instruct-2507, adapted from
+# examples/grpo/environmental/environmental-grpo-template.yaml.
+# Launch: start a vLLM server with --enable-auto-tool-choice --tool-call-parser hermes
+#   --return-tokens-as-token-ids --weight-transfer-config '{"backend":"nccl"}', then
+#   torchrun --nproc_per_node=1 scripts/training/grpo/environmental_evidencego.py evidencego/configs/grpo.yaml
+# Evaluation uses --success_threshold 2.0 from evidencego_data/manifest.json; that is an eval_env.py flag,
+# not a training config key.
+
+# --- Model ---
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+attn_implementation: flash_attention_2
+
+# --- Environment ---
+environment_type: evidencego
+max_turns: 12
+environment_kwargs:
+  tool_success_reward: 0.0
+  tool_error_penalty: 0.0
+
+# --- Rewards ---
+rewards:
+- source: environment
+
+# --- Ray Workers ---
+rollout_actor_budget: 64
+
+# --- Rollout Generation ---
+rollout_temperature: 0.7
+rollout_max_tokens: 8192
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/evidencego/train.jsonl
+test_size: 0.05
+context_fields:
+- answer
+- family
+
+# --- Sequence Lengths ---
+max_prompt_length: null
+
+# --- GRPO ---
+num_generations: 4
+beta: 0.01
+num_iterations: 1
+epsilon: 0.2
+scale_rewards: batch
+
+# --- Training ---
+per_device_train_batch_size: 2
+per_device_eval_batch_size: 4
+gradient_accumulation_steps: 8
+num_train_epochs: 2.0
+learning_rate: 5.0e-06
+lr_scheduler_type: cosine
+warmup_steps: 50
+
+# --- Optimization ---
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+# --- Output ---
+output_dir: checkpoints/evidencego-grpo
+eval_strategy: steps
+eval_steps: 500
+save_total_limit: 3
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+log_completions: true
+num_completions_to_print: 3
