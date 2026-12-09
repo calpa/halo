@@ -8,6 +8,8 @@
 #   bash evidencego/grpo_hf_job.sh --config <yaml> --end-step 10 --run-dir DIR -- --key=value …   # DIR 不能在 yaml 的 output_dir 裡面
 #   bash evidencego/grpo_hf_job.sh --config <yaml> --end-step 20 --run-dir DIR \
 #        --resume-from /outputs/…/checkpoint-10 --expect-step 10
+#   EVIDENCEGO_TRAIN_SEED=20261210 bash evidencego/grpo_hf_job.sh --config <probe 的 yaml> --end-step 1 --probe --run-dir DIR
+#     探針：另一批訓練集、一步、印事先登記的兩個數（有變異的群、有變異的家族），不核對 checkpoint。
 #
 # 合約：
 #   - 起點一律在 yaml 的 model_name_or_path（每一棒都是同一個 E2：KL 的參照從它載，policy 的權重由 checkpoint 載進來）。
@@ -25,6 +27,7 @@ END_STEP=""
 RESUME_FROM=""
 EXPECT_STEP=""
 MODEL_ALIAS=""
+PROBE=0
 TRAIN_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -36,6 +39,7 @@ while [ $# -gt 0 ]; do
     --resume-from) RESUME_FROM="$2"; shift ;;
     --expect-step) EXPECT_STEP="$2"; shift ;;
     --model-alias) MODEL_ALIAS="$2"; shift ;;
+    --probe) PROBE=1 ;;   # 探針：不存檔，所以不核對 checkpoint，只印最後一步的權重有沒有推成功
     --) shift; TRAIN_ARGS=("$@"); break ;;
     *) echo "不認識的參數：$1" >&2; exit 2 ;;
   esac
@@ -60,10 +64,16 @@ unset EVIDENCEGO_HALO
 VLLM="${VLLM_URL:-http://${HF_NETWORK_GROUP_PREFIX:-}vllm:8000}"
 HOSTPORT="${VLLM//*\//}"
 
-# 訓練集不進 repo，在 job 裡產生（同一個 seed 永遠是同一批）。不管是不是這一次產生的，都核對 sha256 跟列數
-TRAIN_SHA="6a53be5289784bacb875a5ed1686a4b520df64a451ba8bc92a86029f7d7cf4ab"
+# 訓練集不進 repo，在 job 裡產生（同一個 seed 永遠是同一批）。EVIDENCEGO_TRAIN_SEED 選哪一批（預設 20261207）；
+# 不管是不是這一次產生的，都核對 sha256 跟列數
+TRAIN_SEED="${EVIDENCEGO_TRAIN_SEED:-20261207}"
+case "$TRAIN_SEED" in
+  20261207) TRAIN_SHA="6a53be5289784bacb875a5ed1686a4b520df64a451ba8bc92a86029f7d7cf4ab" ;;
+  20261210) TRAIN_SHA="99275fb7d9090794fbbfa99010bf5786338e3399e0a25213c97c49221c0864fe" ;;  # miku 指定的第二批（E3 的探針用）
+  *) echo "[grpo] 不認識 EVIDENCEGO_TRAIN_SEED=$TRAIN_SEED（目前釘了 20261207 跟 20261210）" >&2; exit 2 ;;
+esac
 if [ ! -s evidencego_data/train.jsonl ]; then
-  python -m evidencego.generate --families all --n 3000 --seed 20261207 --split train --out evidencego_data/train.jsonl --no-manifest
+  python -m evidencego.generate --families all --n 3000 --seed "$TRAIN_SEED" --split train --out evidencego_data/train.jsonl --no-manifest
 fi
 TRAIN_SHA="$TRAIN_SHA" python - <<'PY'
 import hashlib
@@ -78,7 +88,9 @@ if digest != os.environ["TRAIN_SHA"] or rows != 3000:
     raise SystemExit(f"[grpo] 訓練集不對：{rows} 列、sha256 {digest}（應該是 3000 列、{os.environ['TRAIN_SHA']}）")
 PY
 # 留出驗證集：訓練集的 5%（Halo 的 seed 42 切法，釘固定的 sha256），順便跟 Halo 自己的切法對一次
-python -m evidencego.make_val_split --train evidencego_data/train.jsonl --out evidencego_data/val.jsonl --check-halo
+VAL_DIGEST_ARGS=()
+[ "$TRAIN_SEED" = 20261207 ] || VAL_DIGEST_ARGS=(--allow-other-digest)   # 換了訓練集，留出集就不是釘住的那一份
+python -m evidencego.make_val_split --train evidencego_data/train.jsonl --out evidencego_data/val.jsonl --check-halo "${VAL_DIGEST_ARGS[@]}"
 
 # trainer 真正會吃到的設定：yaml 加 CLI。--max_steps 跟 --save_steps 由這支腳本給（每 5 步存一次），
 # 接棒的 checkpoint 用明確的路徑（Halo 的 resume_from_checkpoint 吃目錄，不吃布林）。
@@ -150,6 +162,7 @@ PY
 if [ -n "$RUN_DIR" ]; then
   mkdir -p "$RUN_DIR"
   export EVIDENCEGO_FINAL_SYNC="$RUN_DIR/final-sync-step$END_STEP.json"
+  export EVIDENCEGO_STEP_DIAG="$RUN_DIR/step-diag.json"
 else
   export EVIDENCEGO_FINAL_SYNC="/tmp/evidencego-final-sync.json"
 fi
@@ -170,8 +183,18 @@ if [ -n "$SAMPLER" ]; then
   echo "[grpo] 訓練牆鐘 $(( $(date +%s) - start_ts )) 秒；卡上記憶體峰值 $(sort -n /tmp/gpu-mem.csv | tail -1) MiB（每 2 秒取樣）"
 fi
 [ "$status" = 0 ] || exit "$status"
+# 探針事先登記的兩個數：有變異的群占幾成、幾個家族有變異（wrapper 在每一步以後記下每一局）
+if [ -n "$RUN_DIR" ]; then
+  for diag in "$EVIDENCEGO_STEP_DIAG".step*.json; do
+    [ -e "$diag" ] || continue
+    python -m evidencego.step_diag "$diag"
+  done
+fi
+if [ "$PROBE" = 1 ]; then
+  echo "[grpo] 探針：最後一步的權重同步 $EVIDENCEGO_FINAL_SYNC → $(cat "$EVIDENCEGO_FINAL_SYNC" 2>/dev/null || echo 沒有標記檔)"
+fi
 [ "$EFFECTIVE_OUT" != "-" ] || EFFECTIVE_OUT="/tmp"
-python -m evidencego.relay_contract --output-dir "$EFFECTIVE_OUT" --end-step "$END_STEP" --marker "$EVIDENCEGO_FINAL_SYNC"
+[ "$PROBE" = 1 ] || python -m evidencego.relay_contract --output-dir "$EFFECTIVE_OUT" --end-step "$END_STEP" --marker "$EVIDENCEGO_FINAL_SYNC"
 
 # 留出集的驗證：對 group 裡的 vLLM（已經是最後一步的權重）跑 150 列，base 提示、溫度 0、上限明寫。
 if [ -n "$RUN_DIR" ]; then

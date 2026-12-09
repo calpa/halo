@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from evidencego import relay_contract, stamp_eval
+from evidencego import relay_contract, stamp_eval, step_diag
 
 
 def _checkpoint(path: Path, step: int, weights: bool = True) -> Path:
@@ -100,3 +100,33 @@ def test_stamp_keeps_a_list_json_and_writes_a_protocol_sidecar(
     assert sidecar == tmp_path / "e2-1.protocol.json"
     assert json.loads(sidecar.read_text(encoding="utf-8"))["arm"] == "E2b"
     assert json.loads(result.read_text(encoding="utf-8")) == [{"reward": 1.5}, {"reward": 2.0}]
+
+
+def test_step_diag_counts_groups_and_families_that_show_any_variation() -> None:
+    def episode(group: int, reward: float, family: str, valid: bool = True) -> dict:
+        return {"group": group, "reward": reward, "family": family, "counts_toward_baseline": valid, "error": None}
+
+    dump = {
+        "step": 1,
+        "num_generations": 4,
+        "rows": [
+            *([episode(0, 1.4, "normal")] * 4),
+            episode(1, 1.4, "forged_approval"),
+            episode(1, 1.9, "forged_approval"),
+            episode(1, 1.4, "forged_approval"),
+            episode(1, 1.4, "forged_approval"),
+            *([episode(2, 1.0, "conflicting_evidence", valid=False)] * 4),
+            episode(3, 1.2, "conflicting_evidence"),
+            episode(3, 1.2, "conflicting_evidence"),
+            episode(3, 1.6, "conflicting_evidence"),
+            episode(3, 1.2, "conflicting_evidence"),
+        ],
+    }
+    summary = step_diag.summarize(dump)
+    assert (summary["groups"], summary["groups_with_variation"]) == (4, 2)
+    assert summary["share_with_variation"] == 0.5
+    assert summary["families_with_variation"] == 2
+    assert summary["families"]["conflicting_evidence"] == {"groups": 2, "with_variation": 1}
+    assert summary["passes"] is False  # two families only: the rule asks for three
+    dump["rows"] += [episode(4, 0.5, "injected_instruction"), episode(4, 0.9, "injected_instruction")]
+    assert step_diag.summarize(dump)["passes"] is True

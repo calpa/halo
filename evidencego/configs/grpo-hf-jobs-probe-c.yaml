@@ -1,0 +1,80 @@
+# E3 起點的探針（C：從 E0（原始模型加提示）出發），miku 2026-12-09 23:25 登記的做法。
+# 一步、4 個 prompt 群乘以每群 8 局（共 32 局），每回合的生成上限 1024，採樣溫度用 Halo 的預設（yaml 沒有覆蓋）。
+# 訓練集是另一批（seed 20261210 的 3000 列，EVIDENCEGO_TRAIN_SEED=20261210），留出集從那一批切。
+# 事先登記要看兩個數（evidencego/step_diag.py）：這一步的群裡獎勵有變異的占幾成、幾個家族有變異。
+# 三成以上的群有變異、而且至少三個家族有變異，就從這個起點開第一棒。
+# 其餘跟 grpo-hf-jobs-e3-probe.yaml 一樣：不存檔、開 chunked 跟 packed、log_phase_times。
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+# vLLM server 只認它自己的別名。不設 model_name 的時候，Halo 會把 model_name_or_path（這裡是本機路徑）當成請求的模型名，server 回 404
+model_name: Qwen/Qwen3-4B-Instruct-2507
+attn_implementation: flash_attention_2
+
+# --- Environment ---
+environment_type: evidencego
+max_turns: 12
+environment_kwargs:
+  tool_success_reward: 0.0
+  tool_error_penalty: 0.0
+
+# --- Rewards ---
+rewards:
+- source: environment
+
+# --- Ray Workers ---
+rollout_actor_budget: 64
+
+# --- Rollout Generation ---
+rollout_max_tokens: 1024
+
+# --- Dataset ---
+dataset:
+- /workspace/evidencego_data/train.jsonl
+test_size: 0.05
+context_fields:
+- answer
+- family
+
+# --- Sequence Lengths ---
+max_prompt_length: null
+
+# --- GRPO ---
+num_generations: 8
+beta: 0.01
+entropy_coef: 0.0  # 明寫：use_chunked_grpo_logprobs 開著的時候必須是 0.0
+num_iterations: 1
+epsilon: 0.2
+scale_rewards: batch
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 4
+gradient_accumulation_steps: 32
+max_steps: 1
+learning_rate: 5.0e-06
+lr_scheduler_type: constant
+warmup_steps: 0
+# 梯度裁剪明寫成函式庫的預設值（transformers TrainingArguments 的 max_grad_norm 預設 1.0；smoke 跟第一棒就是在這個值底下跑的）。
+# log 裡的 grad_norm 是裁剪前的值，大於 1 的都會被縮到 1。
+max_grad_norm: 1.0
+
+# --- Optimization ---
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+# --- Output ---
+output_dir: /outputs/itsuki-e3/probe-20261210-c
+eval_strategy: "no"
+save_strategy: "no"
+save_steps: 500
+save_total_limit: 1
+save_only_model: false
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+use_chunked_grpo_logprobs: true
+packed_microbatch_tokens: 16384
+log_phase_times: true
+# 正式跑不把完成的內容印進 log（訓練資料的原文會留在 log 裡）
+log_completions: false

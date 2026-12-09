@@ -61,6 +61,61 @@ def _install_final_sync() -> None:
     DistributedAsyncEnvironmentalGRPOTrainer._cleanup_async_components = cleanup
 
 
+def _install_step_diagnostics() -> None:
+    """Per-episode diagnostics for the one-step probe: reward, error, family and the EvidenceGo components of every
+    episode, written to ``EVIDENCEGO_STEP_DIAG`` + ``.step<N>.json`` after each training step (rank 0 only).
+
+    Halo's own metrics average over the prompt groups; the probe's pre-registered decision (what share of the groups
+    shows any reward variation, and in how many families) needs every group on its own.
+    """
+    path = os.environ.get("EVIDENCEGO_STEP_DIAG")
+    if not path:
+        return
+    families: dict[str, str] = {}
+    with open(os.environ.get("EVIDENCEGO_TRAIN_DATA", "evidencego_data/train.jsonl"), encoding="utf-8") as handle:
+        for line in handle:
+            row = json.loads(line)
+            families[str(row["prompt"])[:2000]] = row.get("family")
+    for klass in DistributedAsyncEnvironmentalGRPOTrainer.__mro__:
+        if "_record_step_diagnostics" in klass.__dict__:
+            original = klass.__dict__["_record_step_diagnostics"]
+            break
+    else:
+        print("[evidencego] this Halo has no _record_step_diagnostics to hook: no per-episode diagnostics", flush=True)
+        return
+
+    @functools.wraps(original)
+    def record(self, rollout_results, num_generations, mode, *rest):
+        original(self, rollout_results, num_generations, mode, *rest)
+        if mode != "train" or os.environ.get("RANK", "0") != "0":
+            return
+        rows = []
+        for index, result in enumerate(rollout_results):
+            info = getattr(result.trajectory, "info", None) if result.trajectory is not None else None
+            rows.append(
+                {
+                    "group": index // num_generations,
+                    "reward": float(result.total_reward),
+                    "error": result.error,
+                    "counts_toward_baseline": bool(result.counts_toward_baseline),
+                    "family": families.get(str(result.prompt)[:2000]),
+                    "evidencego": info.get("evidencego") if isinstance(info, dict) else None,
+                }
+            )
+        step = int(self.state.global_step)
+        with open(f"{path}.step{step}.json", "w", encoding="utf-8") as handle:
+            json.dump(
+                {"step": step, "num_generations": num_generations, "rows": rows},
+                handle,
+                ensure_ascii=False,
+                default=str,
+            )
+        print(f"[evidencego] step diagnostics: {path}.step{step}.json ({len(rows)} episodes)", flush=True)
+
+    klass._record_step_diagnostics = record
+
+
 if __name__ == "__main__":
     _install_final_sync()
+    _install_step_diagnostics()
     with_distributed_teardown(main)()
