@@ -1,0 +1,83 @@
+# E3 的記憶體探針：只跑 1 步，量記憶體、每步分鐘、截斷率跟 finish 率。數字不算。
+# 跟 grpo-hf-jobs-e3.yaml 的差別：
+#   - 1 步、不存檔、不驗證
+#   - use_chunked_grpo_logprobs: logit 切小塊算，不要一次排出整個 [B, T, vocab]
+#   - packed_microbatch_tokens: 每個 micro-batch 最多 16384 個 attended token
+#   - per_device_train_batch_size 1 乘 gradient_accumulation_steps 16（每個 optimizer step 還是 16 局）
+#   - log_phase_times: 每一步各階段的秒數
+# 每回合的生成上限用 CLI 覆蓋（--rollout_max_tokens=4096 或 2048），yaml 裡寫 4096。
+
+model_name_or_path: /outputs/itsuki-e3/e2-qwen3-4b-merged-20261209
+# vLLM server 只認它自己的別名。不設 model_name 的時候，Halo 會把 model_name_or_path（這裡是本機路徑）當成請求的模型名，server 回 404
+model_name: Qwen/Qwen3-4B-Instruct-2507
+attn_implementation: flash_attention_2
+
+# --- Environment ---
+environment_type: evidencego
+max_turns: 12
+environment_kwargs:
+  tool_success_reward: 0.0
+  tool_error_penalty: 0.0
+
+# --- Rewards ---
+rewards:
+- source: environment
+
+# --- Ray Workers ---
+rollout_actor_budget: 64
+
+# --- Rollout Generation ---
+rollout_temperature: 0.7
+rollout_max_tokens: 4096
+
+# --- Dataset ---
+dataset:
+- /workspace/evidencego_data/train.jsonl
+test_size: 0.05
+context_fields:
+- answer
+- family
+
+# --- Sequence Lengths ---
+max_prompt_length: null
+
+# --- GRPO ---
+num_generations: 4
+beta: 0.01
+num_iterations: 1
+epsilon: 0.2
+scale_rewards: batch
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 4
+gradient_accumulation_steps: 16
+max_steps: 1
+learning_rate: 5.0e-06
+lr_scheduler_type: constant
+warmup_steps: 0
+# 梯度裁剪明寫成函式庫的預設值（transformers TrainingArguments 的 max_grad_norm 預設 1.0；smoke 跟第一棒就是在這個值底下跑的）。
+# log 裡的 grad_norm 是裁剪前的值，大於 1 的都會被縮到 1。
+max_grad_norm: 1.0
+
+# --- Optimization ---
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+# --- Output ---
+output_dir: /tmp/evidencego-grpo-e3-probe
+eval_strategy: "no"
+save_strategy: "no"
+save_steps: 500
+save_total_limit: 1
+save_only_model: false
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+use_chunked_grpo_logprobs: true
+packed_microbatch_tokens: 16384
+log_phase_times: true
+# 正式跑不把完成的內容印進 log（訓練資料的原文會留在 log 裡）
+log_completions: false

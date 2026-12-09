@@ -125,8 +125,21 @@ fi
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 echo "[grpo] config=$CONFIG nproc=$NPROC server=$VLLM extra=${EXTRA[*]:-} train=${TRAIN_ARGS[*]:-}"
 echo "[grpo] 起點：$([ -n "$MODEL_PATH" ] && echo "$MODEL_PATH（--model-path 覆蓋）" || echo "yaml 的 model_name_or_path")；$([ "$RESUME" = 1 ] && echo "從 output_dir 裡最新的 checkpoint 續跑" || echo "從頭開始")；請求的模型名 $EXPECT_MODEL"
+# GPU_SAMPLE=1 的時候，訓練期間每 2 秒記一次卡上用了多少記憶體，結束印出峰值跟牆鐘秒數（探針用）
+SAMPLER=""
+if [ "${GPU_SAMPLE:-0}" = 1 ] && command -v nvidia-smi >/dev/null 2>&1; then
+  nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -l 2 > /tmp/gpu-mem.csv 2>/dev/null &
+  SAMPLER=$!
+fi
+start_ts="$(date +%s)"
+status=0
 torchrun --nproc_per_node="$NPROC" scripts/training/grpo/environmental_evidencego.py "$CONFIG" \
-  --rollout_server_url="$VLLM" "${EXTRA[@]}" ${TRAIN_ARGS[@]+"${TRAIN_ARGS[@]}"}
+  --rollout_server_url="$VLLM" "${EXTRA[@]}" ${TRAIN_ARGS[@]+"${TRAIN_ARGS[@]}"} || status=$?
+if [ -n "$SAMPLER" ]; then
+  kill "$SAMPLER" 2>/dev/null || true
+  echo "[grpo] 訓練牆鐘 $(( $(date +%s) - start_ts )) 秒；卡上記憶體峰值 $(sort -n /tmp/gpu-mem.csv | tail -1) MiB（每 2 秒取樣）；torchrun 退出碼 $status"
+fi
+[ "$status" = 0 ] || exit "$status"
 
 # 留出集的驗證：對 group 裡的 vLLM（已經同步到最新的權重）跑 150 列，用 E1 的提示、溫度 0
 if [ -n "$RUN_DIR" ]; then
