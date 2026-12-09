@@ -124,6 +124,7 @@ run() {
   [ -z "$TEMPERATURE" ] || args+=(--temperature "$TEMPERATURE")
   echo "[eval] ===== $name$TAG seed=$seed ====="
   python scripts/environments/inference/eval_evidencego.py "${args[@]}"
+  python -m evidencego.row_scores "$OUT/$name$TAG-$seed.jsonl" "$OUT/$name$TAG-$seed-scores.jsonl"
 }
 
 for seed in ${SEEDS//,/ }; do run e0 "$seed"; done

@@ -103,5 +103,8 @@ if [ -n "$RUN_DIR" ]; then
     --save_trajectories "$RUN_DIR/$TAG.jsonl" \
     --output_path "$RUN_DIR/$TAG.json" 2>&1 | tail -n 30
   echo "[grpo] 驗證輸出在 $RUN_DIR/$TAG.json"
+  if [ -s "$RUN_DIR/$TAG.jsonl" ]; then
+    python -m evidencego.row_scores "$RUN_DIR/$TAG.jsonl" "$RUN_DIR/$TAG-scores.jsonl"
+  fi
   ls -la "$RUN_DIR" | tail -n 12
 fi
