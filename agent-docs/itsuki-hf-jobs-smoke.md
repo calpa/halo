@@ -102,12 +102,16 @@ seed 的三件事：
 
 | arm | 權重 | 系統提示 | 正式數字（300 列測試集） |
 |---|---|---|---|
-| E0 | `Qwen/Qwen3-4B-Instruct-2507` 的原始權重 | 預設 | 有，見下表 |
+| E0 | `Qwen/Qwen3-4B-Instruct-2507` 的原始權重 | `base`（預設） | 有，見下表 |
 | E1 | 跟 E0 同一份權重，沒有經過任何訓練 | `verify_first`（先查證） | 有，見下表 |
-| E2 | SFT：LoRA r64 併進基底權重以後的完整模型（`itsuki-e3/e2-qwen3-4b-merged-20261209`） | `verify_first` | 沒有。直接掛 adapter 評測太慢，那條路已經放棄（兩輪用掉約 9.6 美元還沒有輸出，經過在 `agent-docs/devin/wp4-sft-report.md`） |
-| E3 | 從 E2 的同一份權重出發的環境回饋 GRPO（沒有 White Circle 的 term） | `verify_first` | 還沒跑 |
+| E2 | SFT：LoRA r64 併進基底權重以後的完整模型（`itsuki-e3/e2-qwen3-4b-merged-20261209`） | `base`，SFT 訓練資料用的就是這一個 | 2026-12-09 晚上在跑；直接掛 adapter 評測那條路已經放棄（兩輪用掉約 9.6 美元還沒有輸出，經過在 `agent-docs/devin/wp4-sft-report.md`） |
+| E3 | 從 E2 的同一份權重出發的環境回饋 GRPO（沒有 White Circle 的 term） | `base`，訓練跟留出集驗證都是 | 還沒跑 |
 
-E1 的數字是原始權重加 `verify_first` 提示跑的，不是 SFT 以後的模型。E3 的門檻比的是這一組。
+E3 的門檻比的是 E2：同一份權重、同一個提示。E1 只當參考。
+
+**提示版本。** SFT 的訓練資料用的是 `base`，三個來源一致：`agent-docs/devin/wp4-sft-report.md` 第 49 行、`evidencego/expert_to_sft.py` 的 `--system-prompt` 預設值、E3 的 yaml（`environment_kwargs` 沒有給 `prompt_variant`，環境的預設是 `base`）。所以 E2 的評測、E3 的留出集驗證跟正式評測都用 `base`，各自跟訓練同一個提示；`verify_first` 只有 E1 在用。`eval_e0_e1.sh` 每一輪兩個提示都跑，E2 報告用的是 `base` 那一份（檔名裡是 `e0`）。
+
+**生成上限。** 評測（`eval_e0_e1.sh`、E3 的留出集驗證）沒有給 `--max_tokens`，用映像檔的預設 32768，軌跡檔第一行的 meta 記著 `max_tokens: 32768`、`max_turns: 12`。GRPO 訓練的每回合上限是 4096 或 2048（探針以後定），不高於評測的上限，方向是安全的；但訓練時的獎勵跟評測時的獎勵不是同一個條件，截斷只發生在訓練。
 
 ### 正式基線（計分第 2 版，`reward_version` 2）
 
@@ -138,9 +142,9 @@ E1 的數字是原始權重加 `verify_first` 提示跑的，不是 SFT 以後�
 
 ### 門檻（E3 碰測試集以前就寫定）
 
-- 測試集（300 列、三個 server seed、溫度 0.7）：E3 的 mean_reward 要比 E1 高超過 0.057 才算數。0.057 是第 2 版基線裡較大的跨 seed 標準差（E1 的 0.019）乘 3。
-- 留出集（150 列、溫度 0）：每一棒結束的驗證獎勵低於 1.627（E1 在留出集的起點 1.684 減 0.057），或截斷率高於 0.5，就不接下一棒。
-- 留出集的起點（基底模型、`verify_first`、溫度 0）：E1 1.684、success@1 0.227；同一組的 E0 是 1.692、0.207。job `6b191ce9126924c4c8528c26`。留出集是訓練集的 5%（Halo 的 seed 42 切法），sha256 `a454bd11` 開頭，固定一份，也放在 `itsuki-e3/val-5pct-seed42-a454bd11.jsonl`。
+- 測試集（300 列、三個 server seed、溫度 0.7）：E3 的 mean_reward 要比 E2 高超過門檻才算數。門檻是 E0、E1、E2 三個 arm 裡最大的跨 seed 標準差乘 3；E2 的數字出來以前先站著 0.057（第 2 版基線裡較大的 0.019，E1 的，乘 3）。
+- 留出集（150 列、溫度 0）：每一棒結束的驗證獎勵低於「E2 在留出集的起點減門檻」，或截斷率高於 0.5，就不接下一棒。
+- 留出集的起點：E2 的在跑。參考，基底模型在溫度 0 的數字是 E0 1.692、success@1 0.207；E1 1.684、0.227（job `6b191ce9126924c4c8528c26`）。留出集是訓練集的 5%（Halo 的 seed 42 切法），sha256 `a454bd11` 開頭，固定一份，也放在 `itsuki-e3/val-5pct-seed42-a454bd11.jsonl`。
 - 比的時候用兩邊都有分數的同一批列，失敗的列數另外報：`summarize_eval` 的平均只算有成功樣本的列，n 卻寫全部，E3 的模型比較容易生產失敗，會被美化。
 
 ### E3 的設定（`evidencego/configs/grpo-hf-jobs-e3.yaml`）

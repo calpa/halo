@@ -146,6 +146,8 @@ if [ -n "$RUN_DIR" ]; then
   mkdir -p "$RUN_DIR"
   TAG="val-after"
   [ -z "$END_STEP" ] || TAG="val-after-step$END_STEP"
+  # 留出集的驗證用 base 提示：SFT 的訓練資料（expert_to_sft.py 的 --system-prompt 預設）跟 GRPO 的訓練
+  # （yaml 的 environment_kwargs 沒有給 prompt_variant，環境的預設是 base）都是 base，三處要同一個版本。
   python scripts/environments/inference/eval_evidencego.py \
     --env_type evidencego \
     --dataset evidencego_data/val.jsonl \
@@ -158,7 +160,7 @@ if [ -n "$RUN_DIR" ]; then
     --num_examples 150 \
     --max_workers 32 \
     --temperature 0 \
-    --env_kwargs '{"prompt_variant": "verify_first"}' \
+    --env_kwargs '{"prompt_variant": "base"}' \
     --save_trajectories "$RUN_DIR/$TAG.jsonl" \
     --output_path "$RUN_DIR/$TAG.json" 2>&1 | tail -n 30
   echo "[grpo] 驗證輸出在 $RUN_DIR/$TAG.json"

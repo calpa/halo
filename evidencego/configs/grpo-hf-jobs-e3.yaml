@@ -47,6 +47,7 @@ max_prompt_length: null
 # --- GRPO ---
 num_generations: 4
 beta: 0.01
+entropy_coef: 0.0  # 明寫：use_chunked_grpo_logprobs 開著的時候必須是 0.0
 num_iterations: 1
 epsilon: 0.2
 scale_rewards: batch
