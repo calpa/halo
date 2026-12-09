@@ -18,6 +18,7 @@ import base64
 import gzip
 import json
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -28,8 +29,28 @@ def call(url: str, payload: dict) -> dict:
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
     )
-    with urllib.request.urlopen(request, timeout=600) as response:
-        return json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(request, timeout=600) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:  # 把伺服器說的原因印出來，才看得出是哪個欄位它不收
+        raise SystemExit(f"{url} 回 {error.code}：{error.read().decode('utf-8', 'replace')[:600]}") from None
+
+
+def tokenize(base: str, model: str, prefix: list, tools, template: str):
+    """/tokenize 的三種送法，回傳（token id, 用第幾種, 失敗的原因）。伺服器是用釘住的模板起的，不帶 chat_template 也一樣。"""
+    payloads = [
+        {"model": model, "messages": prefix, "tools": tools, "add_generation_prompt": True, "chat_template": template},
+        {"model": model, "messages": prefix, "tools": tools, "add_generation_prompt": True},
+        {"model": model, "messages": prefix, "add_generation_prompt": True},
+    ]
+    last = None
+    for index, payload in enumerate(payloads):
+        try:
+            tokens = call(f"{base}/tokenize", payload)["tokens"]
+            return [token_id(token) if isinstance(token, str) else token for token in tokens], index, None
+        except SystemExit as error:
+            last = str(error)
+    return None, None, last
 
 
 def token_id(token: str) -> int:
@@ -74,16 +95,7 @@ def main() -> int:
                 prefix, tools=tools, add_generation_prompt=True, chat_template=template, tokenize=False
             )
             ours_ids = tokenizer(prompt, add_special_tokens=False)["input_ids"]
-            theirs = call(
-                f"{args.base}/tokenize",
-                {
-                    "model": args.model,
-                    "messages": prefix,
-                    "tools": tools,
-                    "add_generation_prompt": True,
-                    "chat_template": template,
-                },
-            )["tokens"]
+            theirs, variant, trouble = tokenize(args.base, args.model, prefix, tools, template)
             done = call(
                 f"{args.base}/v1/completions",
                 {
@@ -112,7 +124,8 @@ def main() -> int:
                     "turn": sum(1 for earlier in prefix if earlier["role"] == "assistant") + 1,
                     "prompt": prompt,  # 渲染好的提示：transformers 那邊用同一個字串
                     "prompt_tokens": len(ours_ids),
-                    "template_same": ours_ids == theirs,
+                    "template_same": None if theirs is None else ours_ids == theirs,
+                    "template_variant": variant,
                     "parse_same": (parsed.content, theirs_calls) == (ours_message["content"], ours_calls),
                     "hermes": [parsed.content, theirs_calls],
                     "ours": [ours_message["content"], ours_calls],
@@ -125,16 +138,21 @@ def main() -> int:
                     ],
                 }
             )
+            same = turns[-1]["template_same"]
             print(
-                f"  {episode['id']} 第 {turns[-1]['turn']} 回合：範本 {'同' if turns[-1]['template_same'] else '不同'}、剖析 {'同' if turns[-1]['parse_same'] else '不同'}、{len(turns[-1]['tokens'])} 個 token",
+                f"  {episode['id']} 第 {turns[-1]['turn']} 回合：範本 {'同' if same else '不同' if same is False else '沒比成'}"
+                f"（/tokenize 第 {variant} 種）、剖析 {'同' if turns[-1]['parse_same'] else '不同'}、{len(turns[-1]['tokens'])} 個 token",
                 flush=True,
             )
+            if trouble:
+                print(f"      /tokenize 失敗：{trouble[:500]}", flush=True)
 
     payload = json.dumps(turns, ensure_ascii=False)
     Path(args.out).write_text(payload, encoding="utf-8")
     summary = {
         "turns": len(turns),
         "template_same": sum(1 for turn in turns if turn["template_same"]),
+        "template_untested": sum(1 for turn in turns if turn["template_same"] is None),
         "parse_same": sum(1 for turn in turns if turn["parse_same"]),
         "tool_calls": sum(len(turn["hermes"][1]) for turn in turns),
         "with_tool_call_text": sum(1 for turn in turns if "<tool_call>" in turn["text"]),
