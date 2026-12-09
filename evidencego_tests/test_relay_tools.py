@@ -8,6 +8,7 @@ import pytest
 from evidencego import (
     compare_servers,
     holdout_stats,
+    judge_summary,
     relay_contract,
     serve_transformers,
     stamp_eval,
@@ -251,3 +252,22 @@ def test_compare_servers_lists_the_first_turn_that_differs() -> None:
         episode("a", ("查", "lookup", "{}"), ("完", "finish", "{}")), episode("a", ("查", "lookup", "{}"))
     )
     assert (shorter["same"], shorter["first_diff_turn"], shorter["what"]) == (False, 2, "turn_count")
+
+
+def test_judge_summary_counts_only_the_rows_that_finished() -> None:
+    rows = [
+        {"id": "a", "reward": 2.0, "success": True, "group": "normal"},
+        {"id": "b", "reward": 1.0, "success": False, "group": "normal"},
+        {
+            "id": "c",
+            "reward": 0.0,
+            "success": False,
+            "generation_error": "Error code: 400 - {'error': {'type': 'wall_clock'}}",
+        },
+        {"id": "d", "reward": 0.0, "success": False, "generation_error": "boom"},
+    ]
+    summary = judge_summary.summarize(rows, 1440)
+    assert (summary["rows"], summary["finished"], summary["unfinished"]) == (4, 2, 2)
+    assert (summary["stopped_by_wall_clock"], summary["other_errors"]) == (1, 1)
+    assert (summary["mean_reward"], summary["success@1"]) == (1.5, 0.5)  # 沒跑完的兩列不算
+    assert summary["wall_clock_budget_s"] == 1440
