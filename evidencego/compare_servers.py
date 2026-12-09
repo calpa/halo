@@ -60,15 +60,29 @@ def compare(first: dict, second: dict) -> dict:
     return row
 
 
+def dump(label: str, episode: dict) -> str:
+    """一局裡每一個 assistant 回合：內文、工具呼叫的名字跟參數，一行一回合。"""
+    lines = [f"  {episode['id']}（{label}）"]
+    for number, (content, calls) in enumerate(turns(episode), 1):
+        tools = "；".join(f"{name} {json.dumps(arguments, ensure_ascii=False)}" for name, arguments in calls)
+        lines.append(f"      第 {number} 回合：{content or '（沒有內文）'}{' | ' + tools if tools else ''}")
+    return "\n".join(lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("first")
     parser.add_argument("second")
     parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("--dump", action="store_true", help="連兩邊每一回合的文字都印出來（留檔給人看）")
     args = parser.parse_args()
     left, right = load(Path(args.first)), load(Path(args.second))
     shared = [key for key in right if key in left][: args.limit]
     rows = [compare(left[key], right[key]) for key in shared]
+    if args.dump:
+        for row in rows:
+            for label, episodes in (("vLLM", left), ("transformers", right)):
+                print(dump(label, episodes[row["id"]]))
     for row in rows:
         detail = "" if row["same"] else f"  第 {row['first_diff_turn']} 回合起不一樣（{row['what']}）"
         print(

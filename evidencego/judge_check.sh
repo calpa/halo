@@ -60,13 +60,14 @@ evaluate () {   # evaluate <列數> <worker 數> <溫度> <標籤> <最長秒數
 
 evaluate 5 5 0.7 5EP 300
 evaluate 10 10 0 T10 300
+echo "--- 跟 vLLM 逐回合比（溫度 0；兩邊每一回合的文字都印在下面，留檔）---"
 if [ -f "$REFERENCE" ]; then
-  echo "--- 跟 vLLM 逐回合比（溫度 0）---"
-  python -m evidencego.compare_servers "$REFERENCE" /tmp/T10.jsonl --limit 10
+  python -m evidencego.compare_servers "$REFERENCE" /tmp/T10.jsonl --limit 10 --dump > /tmp/T10-compare.txt 2>&1
+  cat /tmp/T10-compare.txt
 else
   echo "沒有 vLLM 的參考檔：$REFERENCE"
 fi
-evaluate "${ROWS:-80}" 64 0 T80 330
+evaluate "${ROWS:-80}" 64 0 T80 240
 
 kill "$SP" 2>/dev/null
 wait "$DL" 2>/dev/null
@@ -79,4 +80,9 @@ spans = [float(x) for x in re.findall(r"一批 \d+ 個，這一段 ([0-9.]+) 秒
 sizes = [int(x) for x in re.findall(r"一批 (\d+) 個", log)]
 print(f"server：{len(spans)} 段，生共 {sum(spans):.0f} 秒，平均一段 {sum(spans) / max(len(spans), 1):.2f} 秒；一批平均 {sum(sizes) / max(len(sizes), 1):.1f} 個")
 PY
+echo "--- 記憶體（每一段結束印一次，最後兩行是尖峰）---"
+grep '記憶體' /tmp/serve.log | tail -n 2
+echo "--- transformers 這一邊的 10 列軌跡（gzip 再 base64；vLLM 那一邊是 $REFERENCE）---"
+gzip -9c /tmp/T10.jsonl | base64 -w0
+echo
 echo "JUDGE-CHECK-DONE"

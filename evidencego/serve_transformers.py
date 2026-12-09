@@ -129,7 +129,9 @@ class Batch:
 
 
 class Engine:
-    def __init__(self, model: str, name: str, batch: int, wait_ms: int, slots: int, chunk: int) -> None:
+    def __init__(
+        self, model: str, name: str, batch: int, wait_ms: int, slots: int, chunk: int, stop_after: float | None
+    ) -> None:
         # torch 跟 transformers 在這裡才 import：測試只 import 這個模組的純函式，機器上不必裝 torch
         import torch  # noqa: PLC0415
         from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415
@@ -149,8 +151,33 @@ class Engine:
             model, dtype="bfloat16", attn_implementation="flash_attention_2"
         )
         self.model.to("cuda").eval()
+        config = self.model.config
+        head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+        # 一個 token 的 KV：K 跟 V、每一層、每一個 KV 的頭、bf16 兩個 bytes
+        self.kv_bytes_per_token = 2 * config.num_hidden_layers * config.num_key_value_heads * head_dim * 2
+        self.stop_after = stop_after
+        self.first_request_at: float | None = None
+        self.kv_peak_bytes = 0.0
+        self.live: list[Batch] = []
         self.queue: queue.Queue = queue.Queue()
         threading.Thread(target=self.work, daemon=True).start()
+
+    def expired(self) -> bool:
+        """牆鐘保護：第一個請求進來以後滿 `--stop-after` 秒，就不再接新的回合（已經在生的照樣生完）。"""
+        return (
+            self.stop_after is not None
+            and self.first_request_at is not None
+            and time.monotonic() - self.first_request_at > self.stop_after
+        )
+
+    def note_memory(self) -> str:
+        live = sum(len(group.items) * group.mask.shape[1] for group in self.live) * self.kv_bytes_per_token
+        self.kv_peak_bytes = max(self.kv_peak_bytes, live)
+        gib = 2**30
+        return (
+            f"KV 現在 {live / gib:.1f} GB、尖峰 {self.kv_peak_bytes / gib:.1f} GB；"
+            f"torch 配置峰值 {self.torch.cuda.max_memory_allocated() / gib:.1f} GB、保留峰值 {self.torch.cuda.max_memory_reserved() / gib:.1f} GB"
+        )
 
     def encode(self, body: dict) -> tuple[str, int]:
         prompt = self.tokenizer.apply_chat_template(
@@ -222,6 +249,7 @@ class Engine:
 
     def work(self) -> None:  # 只有這一條執行緒碰模型
         active: list[Batch] = []
+        self.live = active
         while True:
             if not active:
                 pending = [self.queue.get()]
@@ -241,6 +269,11 @@ class Engine:
                     f"[serve] 一批 {len(group.items)} 個，這一段 {time.monotonic() - started:.1f} 秒，{done}\n"
                 )
                 sys.stderr.flush()
+                memory = self.note_memory()
+                if memory != getattr(self, "_last_memory", None):
+                    self._last_memory = memory
+                    sys.stderr.write(f"[serve] 記憶體：{memory}\n")
+                    sys.stderr.flush()
                 if not group.waiting:
                     active.remove(group)
             if len(active) < self.slots and not self.queue.empty():  # 前面那批還在等寫得長的，新的請求開另一批
@@ -259,8 +292,14 @@ def main() -> None:
     parser.add_argument("--wait-ms", type=int, default=200)
     parser.add_argument("--slots", type=int, default=2)
     parser.add_argument("--chunk", type=int, default=32)
+    parser.add_argument(
+        "--stop-after",
+        type=float,
+        default=None,
+        help="牆鐘保護：第一個請求進來以後滿這麼多秒，就回 400、不再接新的回合",
+    )
     args = parser.parse_args()
-    engine = Engine(args.model, args.name, args.batch, args.wait_ms, args.slots, args.chunk)
+    engine = Engine(args.model, args.name, args.batch, args.wait_ms, args.slots, args.chunk, args.stop_after)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *unused) -> None:
@@ -289,6 +328,19 @@ def main() -> None:
                 self.send(404, {"error": {"message": "not found"}})
                 return
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            engine.first_request_at = engine.first_request_at or time.monotonic()
+            if engine.expired():
+                self.send(
+                    400,
+                    {
+                        "error": {
+                            "type": "wall_clock",
+                            "message": f"牆鐘保護：滿 {engine.stop_after:.0f} 秒，這一局沒有跑完",
+                            "stop_after_s": engine.stop_after,
+                        }
+                    },
+                )
+                return
             reply: queue.Queue = queue.Queue(maxsize=1)
             engine.queue.put({"body": body, "reply": reply})
             status, payload = reply.get(timeout=float(body.get("timeout") or 600))
