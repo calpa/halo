@@ -26,21 +26,44 @@ if __package__ in (None, ""):  # 直接用 python evidencego/summarize_eval.py �
 
 FILE_RE = re.compile(r"^(?P<experiment>e\d+)(?:-t(?P<temperature>[^-]+))?-(?P<seed>\d+)\.json$")
 GENERATION_ERROR_KEY = "generation_error"
+REQUIRED_MAIN_SEEDS = (20261209, 20261210, 20261211)
+
+
+def is_scored_sample(sample: dict[str, Any]) -> bool:
+    """有分數的 sample：不是 generation error，而且真的帶 reward。"""
+    return GENERATION_ERROR_KEY not in sample and sample.get("reward") is not None
+
+
+def explicit_sample_reward_version(row: dict[str, Any], sample: dict[str, Any]) -> int | None:
+    """sample、row 或 stats 明寫的版本；沒寫回 None，讓生產失敗的佔位不誤判成 v1。"""
+    stats = sample.get("stats") or {}
+    if "reward_version" in sample:
+        return int(sample["reward_version"])
+    if "reward_version" in row:
+        return int(row["reward_version"])
+    if "reward_version" in stats:
+        return int(stats["reward_version"])
+    return None
 
 
 def sample_reward_version(row: dict[str, Any], sample: dict[str, Any]) -> int:
     """reward_version 缺欄位代表第 2 版加入前的 v1 輸出；新版可放在 row、sample 或 stats。"""
-    stats = sample.get("stats") or {}
-    value = sample.get("reward_version", row.get("reward_version", stats.get("reward_version", 1)))
-    return int(value)
+    version = explicit_sample_reward_version(row, sample)
+    return version if version is not None else 1
 
 
 def row_reward_versions(rows: list[dict[str, Any]]) -> dict[int, int]:
+    """只數有分數的 sample；生產失敗的佔位只有列上明寫版本時才計入。"""
     counts: dict[int, int] = {}
     for row in rows:
         for sample in row["samples"]:
-            version = sample_reward_version(row, sample)
-            counts[version] = counts.get(version, 0) + 1
+            version = (
+                sample_reward_version(row, sample)
+                if is_scored_sample(sample)
+                else explicit_sample_reward_version(row, sample)
+            )
+            if version is not None:
+                counts[version] = counts.get(version, 0) + 1
     return counts
 
 
@@ -49,7 +72,7 @@ def reward_version_counts(rows: list[dict[str, Any]]) -> dict[int, int]:
     return row_reward_versions(rows)
 
 
-CORE_METRICS = ("n", "mean_reward", "success@1", "invalid", "generation_errors")
+CORE_METRICS = ("n", "scored_n", "failed_n", "mean_reward", "success@1", "invalid", "generation_errors")
 STAT_METRICS = (
     "mean_turns",
     "used_tools",
@@ -88,20 +111,43 @@ def mean_or_nan(values: list[float]) -> float:
     return statistics.fmean(values) if values else math.nan
 
 
+def scored_samples(row: dict[str, Any]) -> list[dict[str, Any]]:
+    return [sample for sample in row["samples"] if is_scored_sample(sample)]
+
+
+def scored_mean_by_row(rows: list[dict[str, Any]]) -> dict[str, float]:
+    """每一列 id 對到它有分數 sample 的平均 reward；id 缺漏或重複就不能做配對。"""
+    scores: dict[str, float] = {}
+    seen: set[str] = set()
+    for row in rows:
+        row_id = row.get("id")
+        if not isinstance(row_id, str) or not row_id:
+            raise ValueError("eval row is missing a nonempty string id")
+        if row_id in seen:
+            raise ValueError(f"duplicate eval row id: {row_id}")
+        seen.add(row_id)
+        samples = scored_samples(row)
+        if samples:
+            scores[row_id] = statistics.fmean(sample["reward"] for sample in samples)
+    return scores
+
+
 def summarize_rows(rows: list[dict[str, Any]]) -> dict[str, float]:
-    """照 eval_runner.summarize 的口径彙整一個 output JSON，再加上 report 的 trajectory stats。"""
+    """照 eval_runner.summarize 的口径彙整一個 output JSON，並把有分數與生產失敗的列數寫出來。"""
     if not rows:
         raise ValueError("eval result JSON has zero rows")
     versions = row_reward_versions(rows)
-    if len(versions) != 1:
+    if len(versions) > 1:
         detail = ", ".join(f"reward_version {version}: {count} samples" for version, count in sorted(versions.items()))
         raise ValueError(f"mixed reward_version in one eval JSON: {detail}")
-    scored = [[sample for sample in row["samples"] if GENERATION_ERROR_KEY not in sample] for row in rows]
+    scored = [scored_samples(row) for row in rows]
     graded = [samples for samples in scored if samples]
     num_samples = max(len(row["samples"]) for row in rows)
     out: dict[str, float] = {
         "n": float(len(rows)),
-        "reward_version": float(next(iter(versions))),
+        "scored_n": float(len(graded)),
+        "failed_n": float(len(rows) - len(graded)),
+        "reward_version": float(next(iter(versions), 1)),
         "mean_reward": mean_or_nan([statistics.fmean(sample["reward"] for sample in samples) for samples in graded]),
         "success@1": mean_or_nan([float(samples[0]["success"]) for samples in graded]),
         "invalid": float(sum(1 for row in rows for sample in row["samples"] if "error" in sample)),
@@ -205,7 +251,7 @@ def format_metric(value: float | None, name: str) -> str:
         return "NaN"
     if name in PERCENT_METRICS:
         return f"{100 * value:.0f}%"
-    if name in {"n", "invalid", "generation_errors"}:
+    if name in {"n", "scored_n", "failed_n", "invalid", "generation_errors"}:
         return str(int(value))
     if name == "mean_completion_tokens":
         return str(int(round(value)))
@@ -221,13 +267,37 @@ def format_stdev(value: float, name: str) -> str:
 
 
 def temperature_label(temperature: str | None) -> str:
-    return "default" if temperature is None else temperature
+    return "0.7" if temperature is None else temperature
+
+
+def pair_comparison(base_rows: list[dict[str, Any]] | None, value_rows: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """用列 id 對齊 baseline 與 value；平均只用兩邊都有分數的共同列。"""
+    base_scores = scored_mean_by_row(base_rows) if base_rows is not None else {}
+    value_scores = scored_mean_by_row(value_rows) if value_rows is not None else {}
+    common_ids = sorted(set(base_scores) & set(value_scores))
+    return {
+        "common_ids": common_ids,
+        "common_n": len(common_ids),
+        "baseline_excluded_ids": sorted(set(base_scores) - set(common_ids)),
+        "value_excluded_ids": sorted(set(value_scores) - set(common_ids)),
+        "baseline_scored_ids": sorted(base_scores),
+        "value_scored_ids": sorted(value_scores),
+        "baseline_mean_reward": mean_or_nan([base_scores[row_id] for row_id in common_ids]),
+        "value_mean_reward": mean_or_nan([value_scores[row_id] for row_id in common_ids]),
+    }
+
+
+def markdown_ids(ids: list[str]) -> str:
+    return "無" if not ids else ",".join(ids)
 
 
 def markdown_report(
     entries: dict[tuple[str, str | None, int], dict[str, Any]],
     experiments: list[str],
     conditions: list[tuple[str | None, int]],
+    *,
+    baseline: str = "e0",
+    value_experiment: str = "e1",
 ) -> str:
     summaries = [entry["summary"] for entry in entries.values()]
     metrics = metric_names(summaries)
@@ -256,10 +326,55 @@ def markdown_report(
             )
     lines += [
         "",
+        "## Rows by family",
+        "",
+        "| experiment | temperature | seed | family | n | scored_n | failed_n | mean_reward | success@1 |",
+        "|---|---|---:|---|---:|---:|---:|---:|---:|",
+    ]
+    for temperature, seed in conditions:
+        for experiment in experiments:
+            entry = entries.get((experiment, temperature, seed))
+            if entry is None:
+                continue
+            families: dict[str, list[dict[str, Any]]] = {}
+            for row in entry["rows"]:
+                families.setdefault(str(row.get("group")), []).append(row)
+            for family in sorted(families):
+                summary = summarize_rows(families[family])
+                lines.append(
+                    f"| {experiment} | {temperature_label(temperature)} | {seed} | {family} | "
+                    f"{int(summary['n'])} | {int(summary['scored_n'])} | {int(summary['failed_n'])} | "
+                    f"{format_metric(summary['mean_reward'], 'mean_reward')} | {format_metric(summary['success@1'], 'success@1')} |"
+                )
+    lines += [
+        "",
+        "## Baseline/value comparison on common scored rows",
+        "",
+        "| temperature | seed | common_n | baseline_excluded_n | baseline_excluded_ids | value_excluded_n | value_excluded_ids | baseline mean_reward | value mean_reward |",
+        "|---|---:|---:|---:|---|---:|---|---:|---:|",
+    ]
+    for temperature, seed in conditions:
+        base = entries.get((baseline, temperature, seed))
+        value = entries.get((value_experiment, temperature, seed))
+        if base is None and value is None:
+            continue
+        comparison = pair_comparison(
+            base["rows"] if base is not None else None,
+            value["rows"] if value is not None else None,
+        )
+        lines.append(
+            f"| {temperature_label(temperature)} | {seed} | {comparison['common_n']} | "
+            f"{len(comparison['baseline_excluded_ids'])} | {markdown_ids(comparison['baseline_excluded_ids'])} | "
+            f"{len(comparison['value_excluded_ids'])} | {markdown_ids(comparison['value_excluded_ids'])} | "
+            f"{format_metric(comparison['baseline_mean_reward'], 'mean_reward')} | "
+            f"{format_metric(comparison['value_mean_reward'], 'mean_reward')} |"
+        )
+    lines += [
+        "",
         "## Cross-seed mean and sample standard deviation",
         "",
-        "| experiment | temperature | metric | mean | sample stdev | seed count |",
-        "|---|---|---|---:|---:|---:|",
+        "| experiment | temperature | metric | mean | sample stdev | seed count | scored_n by seed | failed_n by seed |",
+        "|---|---|---|---:|---:|---:|---|---|",
     ]
     groups = sorted(
         {(key[0], key[1]) for key in entries},
@@ -277,9 +392,15 @@ def markdown_report(
             if not values:
                 continue
             stdev = statistics.stdev(values) if len(values) > 1 else math.nan
+            scored_counts = ",".join(
+                str(int(entries[(experiment, temperature, seed)]["summary"]["scored_n"])) for seed in seeds
+            )
+            failed_counts = ",".join(
+                str(int(entries[(experiment, temperature, seed)]["summary"]["failed_n"])) for seed in seeds
+            )
             lines.append(
                 f"| {experiment} | {temperature_label(temperature)} | {name} | {format_metric(statistics.fmean(values), name)} | "
-                f"{format_stdev(stdev, name)} | {len(values)} |"
+                f"{format_stdev(stdev, name)} | {len(values)} | {scored_counts} | {failed_counts} |"
             )
     return "\n".join(lines) + "\n"
 
@@ -297,42 +418,133 @@ def result_block(
     baseline: str,
     value_experiment: str,
     directory: Path,
+    role: str = "main",
 ) -> dict[str, Any]:
-    """把同一 temperature/seed 的兩側 mean_reward 排成 competition manifest result 的形狀。"""
-    points = []
-    paired = []
-    for temperature, seed in conditions:
+    """把同一溫度下兩側的共同 scored rows 排成 result；不完整時不留 baseline/value 數字。"""
+    temperatures = {temperature for temperature, _ in conditions}
+    if len(temperatures) > 1:
+        raise ValueError(
+            "result_block accepts one temperature at a time; main and reference results must not be merged"
+        )
+    temperature = next(iter(temperatures), None)
+    eval_seeds = list(REQUIRED_MAIN_SEEDS) if role == "main" else sorted({seed for _, seed in conditions})
+    missing: list[str] = []
+    mismatches: list[dict[str, Any]] = []
+    points: list[dict[str, Any]] = []
+    paired: list[tuple[int, float, float]] = []
+
+    side_entries = []
+    for seed in eval_seeds:
         base = entries.get((baseline, temperature, seed))
         value = entries.get((value_experiment, temperature, seed))
+        side_entries.extend(entry for entry in (base, value) if entry is not None)
+        if base is None:
+            missing.append(f"missing {baseline} seed {seed} at temperature {temperature_label(temperature)}")
+        if value is None:
+            missing.append(f"missing {value_experiment} seed {seed} at temperature {temperature_label(temperature)}")
         if base is None and value is None:
             continue
-        label = f"seed {seed}" if temperature is None else f"temperature {temperature}, seed {seed}"
+        comparison = pair_comparison(
+            base["rows"] if base is not None else None,
+            value["rows"] if value is not None else None,
+        )
         point = {
-            "label": label,
-            "baseline": json_number(base["summary"]["mean_reward"]) if base else None,
-            "value": json_number(value["summary"]["mean_reward"]) if value else None,
+            "label": f"temperature {temperature_label(temperature)}, seed {seed}",
+            "baseline_mean_reward_on_common": json_number(comparison["baseline_mean_reward"]),
+            "value_mean_reward_on_common": json_number(comparison["value_mean_reward"]),
+            "common_n": comparison["common_n"],
+            "baseline_excluded_n": len(comparison["baseline_excluded_ids"]),
+            "baseline_excluded_ids": comparison["baseline_excluded_ids"],
+            "value_excluded_n": len(comparison["value_excluded_ids"]),
+            "value_excluded_ids": comparison["value_excluded_ids"],
         }
         points.append(point)
         if base is not None and value is not None:
-            paired.append((seed, temperature, point["baseline"], point["value"]))
-    seeds = sorted({seed for seed, _, _, _ in paired})
-    temperatures = sorted({temperature_label(temperature) for _, temperature, _, _ in paired})
-    reward_version = int(next(iter({entry["summary"]["reward_version"] for entry in entries.values()})))
-    return {
+            if comparison["baseline_excluded_ids"] or comparison["value_excluded_ids"]:
+                mismatches.append(
+                    {
+                        "seed": seed,
+                        "baseline_only_ids": comparison["baseline_excluded_ids"],
+                        "value_only_ids": comparison["value_excluded_ids"],
+                    }
+                )
+                missing.append(f"seed {seed}: baseline and value scored row ids differ")
+            if comparison["common_n"] == 0:
+                missing.append(f"seed {seed}: no common scored rows")
+            else:
+                paired.append((seed, comparison["baseline_mean_reward"], comparison["value_mean_reward"]))
+
+    if not eval_seeds:
+        missing.append(f"no evaluation seeds at temperature {temperature_label(temperature)}")
+    versions = {int(entry["summary"]["reward_version"]) for entry in side_entries}
+    if not versions:
+        missing.append("no baseline/value eval files for this result")
+    elif versions != {2}:
+        detail = ", ".join(str(version) for version in sorted(versions))
+        missing.append(f"reward_version must be exactly 2 on both sides; saw {detail}")
+
+    complete = not missing and len(paired) == len(eval_seeds)
+    seeds = sorted(seed for seed, _, _ in paired)
+    block: dict[str, Any] = {
+        "role": role,
+        "status": "complete" if complete else "incomplete",
+        "temperature": temperature_label(temperature),
         "metric": "mean_reward",
         "unit": "mean episode reward",
-        "reward_version": reward_version,
-        "baseline": statistics.fmean(point[2] for point in paired) if paired else None,
-        "value": statistics.fmean(point[3] for point in paired) if paired else None,
-        "repeats": len(paired) if paired else None,
+        "reward_version": 2 if versions == {2} else (sorted(versions)[0] if len(versions) == 1 else None),
+        "repeats": len(paired),
         "seed": seeds[0] if len(seeds) == 1 and len(paired) == 1 else None,
         "conditions": (
             f"input {directory}; baseline {baseline}, value {value_experiment}; "
-            f"paired seeds {seeds or 'none'}; temperatures {temperatures or 'none'}; "
-            "per-seed means use eval_env.py per-example rows"
+            f"temperature {temperature_label(temperature)}; eval seeds {eval_seeds or 'none'}; "
+            "per-seed means use only row ids scored on both sides"
         ),
         "points": points,
     }
+    if missing:
+        block["missing"] = missing
+    if mismatches:
+        block["id_mismatches"] = mismatches
+    if complete:
+        block["baseline"] = statistics.fmean(point[1] for point in paired)
+        block["value"] = statistics.fmean(point[2] for point in paired)
+    return block
+
+
+def result_document(
+    entries: dict[tuple[str, str | None, int], dict[str, Any]],
+    conditions: list[tuple[str | None, int]],
+    *,
+    baseline: str,
+    value_experiment: str,
+    directory: Path,
+) -> dict[str, Any]:
+    """主表固定是溫度 0.7 的三個 seed；其他溫度各自是 reference，不跟主表平均。"""
+    main_conditions = [(temperature, seed) for temperature, seed in conditions if temperature is None]
+    if not main_conditions:
+        main_conditions = [(None, seed) for seed in REQUIRED_MAIN_SEEDS]
+    main = result_block(
+        entries,
+        main_conditions,
+        baseline=baseline,
+        value_experiment=value_experiment,
+        directory=directory,
+        role="main",
+    )
+    references = []
+    for temperature in sorted({temperature for temperature, _ in conditions if temperature is not None}):
+        reference_conditions = [(item, seed) for item, seed in conditions if item == temperature]
+        references.append(
+            result_block(
+                entries,
+                reference_conditions,
+                baseline=baseline,
+                value_experiment=value_experiment,
+                directory=directory,
+                role="reference",
+            )
+        )
+    return {**main, "references": references}
 
 
 def parse_experiments(value: str | None) -> list[str] | None:
@@ -361,12 +573,23 @@ def main(argv: list[str] | None = None) -> int:
     json_path = Path(args.json_out) if args.json_out else directory / "results.json"
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.parent.mkdir(parents=True, exist_ok=True)
-    markdown_path.write_text(markdown_report(entries, experiments, conditions), encoding="utf-8")
-    result = result_block(
+    markdown_path.write_text(
+        markdown_report(
+            entries,
+            experiments,
+            conditions,
+            baseline=args.baseline,
+            value_experiment=args.value_experiment,
+        ),
+        encoding="utf-8",
+    )
+    result = result_document(
         entries, conditions, baseline=args.baseline, value_experiment=args.value_experiment, directory=directory
     )
     json_path.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    sys.stdout.write(f"markdown {markdown_path}; results {json_path}; paired repeats {result['repeats'] or 0}\n")
+    sys.stdout.write(
+        f"markdown {markdown_path}; results {json_path}; main status {result['status']}; paired repeats {result['repeats']}\n"
+    )
     return 0
 
 

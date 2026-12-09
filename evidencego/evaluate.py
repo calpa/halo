@@ -48,7 +48,7 @@ TABLES = (
 
 def summarize(runs: list[dict[str, Any]]) -> dict[str, float]:
     count = len(runs)
-    versions = Counter(run["grade"]["reward_version"] for run in runs)
+    versions = Counter(run["grade"].get("reward_version", 1) for run in runs)
     if len(versions) != 1:
         detail = ", ".join(f"reward_version {version}: {number} runs" for version, number in sorted(versions.items()))
         raise ValueError(f"mixed reward_version in one summary: {detail}")

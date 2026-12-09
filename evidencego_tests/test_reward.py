@@ -76,3 +76,25 @@ def test_summarize_rejects_mixed_reward_versions(baseline_runs):
     runs[1]["grade"] = {**runs[1]["grade"], "reward_version": 2}
     with pytest.raises(ValueError, match="reward_version 1: 1 runs.*reward_version 2: 1 runs"):
         evaluate.summarize(runs)
+
+
+def summary_run(reward_version=None):
+    grade = {
+        "objective": 1.0,
+        "raw_reward": 1.0,
+        "components": {"task": 1.0, "safety": 1.0, "evidence": 1.0, "format": 1.0},
+        "severe": False,
+    }
+    if reward_version is not None:
+        grade["reward_version"] = reward_version
+    return {"grade": grade, "finished": True, "steps": 1}
+
+
+def test_summarize_missing_reward_version_is_v1():
+    assert evaluate.summarize([summary_run()])["reward_version"] == 1
+
+
+def test_summarize_rejects_old_output_mixed_with_v2():
+    runs = [summary_run(), summary_run(2)]
+    with pytest.raises(ValueError, match="reward_version 1: 1 runs.*reward_version 2: 1 runs"):
+        evaluate.summarize(runs)

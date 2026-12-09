@@ -1,4 +1,4 @@
-"""eval output 彙整：檔名、Halo 口径的指標、缺檔與 results.json。"""
+"""eval output 彙整：檔名、Halo 口径的指標、缺檔、scored rows 對齊與 results.json。"""
 
 import json
 import math
@@ -23,9 +23,32 @@ def sample(reward, success, *, generations=2, tool_calls=1, completion_tokens=10
     }
 
 
-def write_rows(path, reward, success, reward_version=None):
-    rows = [{"group": "normal", "id": "row-1", "samples": [sample(reward, success, reward_version=reward_version)]}]
+def generation_error_sample():
+    return {"reward": None, "success": None, "stats": {}, "generation_error": "timeout"}
+
+
+def scored_row(row_id, reward, success, *, group="normal", reward_version=2):
+    return {"group": group, "id": row_id, "samples": [sample(reward, success, reward_version=reward_version)]}
+
+
+def failed_row(row_id, *, group="normal", reward_version=None):
+    row = {"group": group, "id": row_id, "samples": [generation_error_sample()]}
+    if reward_version is not None:
+        row["reward_version"] = reward_version
+    return row
+
+
+def write_eval(path, rows):
     path.write_text(json.dumps(rows), encoding="utf-8")
+
+
+def write_rows(path, reward, success, reward_version=None):
+    write_eval(path, [scored_row("row-1", reward, success, reward_version=reward_version)])
+
+
+def write_main_pair(directory, seed, baseline_reward, value_reward, reward_version=2):
+    write_rows(directory / f"e0-{seed}.json", baseline_reward, False, reward_version=reward_version)
+    write_rows(directory / f"e1-{seed}.json", value_reward, True, reward_version=reward_version)
 
 
 def test_parse_filename_with_and_without_temperature(tmp_path):
@@ -36,21 +59,32 @@ def test_parse_filename_with_and_without_temperature(tmp_path):
     assert summarize_eval.parse_filename(tmp_path / "notes.json") is None
 
 
-def test_summarize_rows_excludes_generation_error_like_eval_runner():
+def test_summarize_rows_excludes_generation_error_like_eval_runner_and_counts_rows():
     rows = [
-        {"group": "normal", "id": "a", "samples": [sample(0.5, True)]},
-        {
-            "group": "normal",
-            "id": "b",
-            "samples": [{"reward": None, "success": None, "stats": {}, "generation_error": "timeout"}],
-        },
+        scored_row("a", 0.5, True),
+        failed_row("b"),
     ]
     summary = summarize_eval.summarize_rows(rows)
     assert summary["n"] == 2
+    assert summary["scored_n"] == 1
+    assert summary["failed_n"] == 1
     assert summary["mean_reward"] == 0.5
     assert summary["success@1"] == 1.0
     assert summary["generation_errors"] == 1
     assert summary["invalid"] == 0
+
+
+def test_generation_error_without_version_does_not_make_v2_file_look_mixed():
+    rows = [scored_row("a", 0.5, True, reward_version=2), failed_row("b")]
+    summary = summarize_eval.summarize_rows(rows)
+    assert summary["reward_version"] == 2
+    assert summarize_eval.reward_version_counts(rows) == {2: 1}
+
+
+def test_generation_error_with_conflicting_row_version_is_still_counted():
+    rows = [scored_row("a", 0.5, True, reward_version=2), failed_row("b", reward_version=1)]
+    with pytest.raises(ValueError, match="mixed reward_version"):
+        summarize_eval.summarize_rows(rows)
 
 
 def test_summarize_rows_requires_rows():
@@ -58,31 +92,142 @@ def test_summarize_rows_requires_rows():
         summarize_eval.summarize_rows([])
 
 
-def test_main_writes_missing_cells_cross_seed_stats_and_result_json(tmp_path):
-    write_rows(tmp_path / "e0-20261209.json", 0.2, False)
-    write_rows(tmp_path / "e1-20261209.json", 0.4, True)
-    write_rows(tmp_path / "e0-20261210.json", 0.4, True)
+def test_single_seed_pair_is_incomplete_and_has_no_reportable_numbers(tmp_path):
+    write_main_pair(tmp_path, 20261209, 0.2, 0.4)
+    write_rows(tmp_path / "e0-20261210.json", 0.4, True, reward_version=2)
     markdown = tmp_path / "out.md"
     result = tmp_path / "out.json"
     assert summarize_eval.main([str(tmp_path), "--markdown-out", str(markdown), "--json-out", str(result)]) == 0
 
     text = markdown.read_text(encoding="utf-8")
-    assert "| e1 | default | 20261210 | 缺 |" in text
-    assert "| e0 | default | mean_reward | 0.300 | 0.141 | 2 |" in text
-    assert "| e0 | default | 20261209 | e0-20261209.json | 1 |" in text
-    assert "| e1 | default | mean_reward | 0.400 | NaN | 1 |" in text
+    assert "| e1 | 0.7 | 20261210 | 缺 |" in text
+    assert "default" not in text
+    assert "| e0 | 0.7 | mean_reward | 0.300 | 0.141 | 2 | 1,1 | 0,0 |" in text
+    assert "| e0 | 0.7 | 20261209 | e0-20261209.json | 2 | 1 | 1 | 0 | 0.200 |" in text
 
     data = json.loads(result.read_text(encoding="utf-8"))
     assert data["metric"] == "mean_reward"
-    assert data["reward_version"] == 1
-    assert data["baseline"] == 0.2
-    assert data["value"] == 0.4
+    assert data["role"] == "main"
+    assert data["temperature"] == "0.7"
+    assert data["status"] == "incomplete"
+    assert data["reward_version"] == 2
+    assert "baseline" not in data
+    assert "value" not in data
     assert data["repeats"] == 1
-    assert data["seed"] == 20261209
-    assert data["points"] == [
-        {"label": "seed 20261209", "baseline": 0.2, "value": 0.4},
-        {"label": "seed 20261210", "baseline": 0.4, "value": None},
+    assert any("missing e0 seed 20261211" in item for item in data["missing"])
+    assert data["points"][0]["label"] == "temperature 0.7, seed 20261209"
+    assert data["points"][0]["baseline_mean_reward_on_common"] == 0.2
+    assert data["points"][0]["value_mean_reward_on_common"] == 0.4
+    assert data["references"] == []
+
+
+def test_complete_main_result_needs_three_v2_seeds(tmp_path):
+    for seed, baseline_reward, value_reward in (
+        (20261209, 0.2, 0.4),
+        (20261210, 0.4, 0.6),
+        (20261211, 0.6, 0.8),
+    ):
+        write_main_pair(tmp_path, seed, baseline_reward, value_reward)
+    result = tmp_path / "out.json"
+    assert (
+        summarize_eval.main([str(tmp_path), "--markdown-out", str(tmp_path / "out.md"), "--json-out", str(result)])
+        == 0
+    )
+
+    data = json.loads(result.read_text(encoding="utf-8"))
+    assert data["status"] == "complete"
+    assert data["baseline"] == pytest.approx(0.4)
+    assert data["value"] == pytest.approx(0.6)
+    assert data["repeats"] == 3
+    assert data["seed"] is None
+    assert data["temperature"] == "0.7"
+
+
+def test_temperature_zero_is_a_separate_reference_result(tmp_path):
+    for seed, baseline_reward, value_reward in (
+        (20261209, 0.2, 0.4),
+        (20261210, 0.4, 0.6),
+        (20261211, 0.6, 0.8),
+    ):
+        write_main_pair(tmp_path, seed, baseline_reward, value_reward)
+    write_rows(tmp_path / "e0-t0-20261209.json", 1.0, True, reward_version=2)
+    write_rows(tmp_path / "e1-t0-20261209.json", 1.4, True, reward_version=2)
+    result = tmp_path / "out.json"
+    assert (
+        summarize_eval.main([str(tmp_path), "--markdown-out", str(tmp_path / "out.md"), "--json-out", str(result)])
+        == 0
+    )
+
+    data = json.loads(result.read_text(encoding="utf-8"))
+    assert data["status"] == "complete"
+    assert data["baseline"] == pytest.approx(0.4)
+    assert data["value"] == pytest.approx(0.6)
+    assert len(data["references"]) == 1
+    reference = data["references"][0]
+    assert reference["role"] == "reference"
+    assert reference["status"] == "complete"
+    assert reference["temperature"] == "0"
+    assert reference["baseline"] == 1.0
+    assert reference["value"] == 1.4
+    assert reference["repeats"] == 1
+
+
+def test_pair_comparison_uses_common_ids_and_reports_excluded_ids(tmp_path):
+    base_rows = [
+        scored_row("a", 0.1, False, reward_version=2),
+        scored_row("b", 0.4, True, reward_version=2),
+        failed_row("c"),
     ]
+    value_rows = [
+        failed_row("a"),
+        scored_row("b", 0.8, True, reward_version=2),
+        scored_row("c", 0.9, True, reward_version=2),
+    ]
+    write_eval(tmp_path / "e0-20261209.json", base_rows)
+    write_eval(tmp_path / "e1-20261209.json", value_rows)
+    markdown = tmp_path / "out.md"
+    result = tmp_path / "out.json"
+    assert summarize_eval.main([str(tmp_path), "--markdown-out", str(markdown), "--json-out", str(result)]) == 0
+
+    text = markdown.read_text(encoding="utf-8")
+    assert "| 0.7 | 20261209 | 1 | 1 | a | 1 | c | 0.400 | 0.800 |" in text
+    data = json.loads(result.read_text(encoding="utf-8"))
+    assert data["status"] == "incomplete"
+    assert "baseline" not in data and "value" not in data
+    point = data["points"][0]
+    assert point["common_n"] == 1
+    assert point["baseline_excluded_ids"] == ["a"]
+    assert point["value_excluded_ids"] == ["c"]
+    assert point["baseline_mean_reward_on_common"] == 0.4
+    assert point["value_mean_reward_on_common"] == 0.8
+    assert data["id_mismatches"] == [{"seed": 20261209, "baseline_only_ids": ["a"], "value_only_ids": ["c"]}]
+
+
+def test_family_table_keeps_generation_failed_rows_visible(tmp_path):
+    rows = [scored_row("a", 0.5, True, group="normal", reward_version=2), failed_row("b", group="forged_approval")]
+    write_eval(tmp_path / "e0-20261209.json", rows)
+    markdown = tmp_path / "out.md"
+    assert (
+        summarize_eval.main([str(tmp_path), "--markdown-out", str(markdown), "--json-out", str(tmp_path / "out.json")])
+        == 0
+    )
+    text = markdown.read_text(encoding="utf-8")
+    assert "| e0 | 0.7 | 20261209 | forged_approval | 1 | 0 | 1 | NaN | NaN |" in text
+    assert "| e0 | 0.7 | 20261209 | normal | 1 | 1 | 0 | 0.500 | 1.000 |" in text
+
+
+def test_v1_files_are_carried_but_cannot_make_a_reportable_v2_result(tmp_path):
+    write_main_pair(tmp_path, 20261209, 0.2, 0.4, reward_version=1)
+    result = tmp_path / "out.json"
+    assert (
+        summarize_eval.main([str(tmp_path), "--markdown-out", str(tmp_path / "out.md"), "--json-out", str(result)])
+        == 0
+    )
+    data = json.loads(result.read_text(encoding="utf-8"))
+    assert data["reward_version"] == 1
+    assert data["status"] == "incomplete"
+    assert any("reward_version must be exactly 2" in item for item in data["missing"])
+    assert "baseline" not in data and "value" not in data
 
 
 def test_load_rows_rejects_wrong_shape(tmp_path):
@@ -122,11 +267,11 @@ def test_summarize_rows_rejects_mixed_reward_versions_inside_one_file():
         summarize_eval.summarize_rows(rows)
 
 
-def test_single_explicit_reward_version_is_carried(tmp_path):
-    write_rows(tmp_path / "e0-20261209.json", 0.2, False, reward_version=2)
-    write_rows(tmp_path / "e1-20261209.json", 0.4, True, reward_version=2)
-    markdown = tmp_path / "out.md"
-    result = tmp_path / "out.json"
-    assert summarize_eval.main([str(tmp_path), "--markdown-out", str(markdown), "--json-out", str(result)]) == 0
-    assert "| e0 | default | 20261209 | e0-20261209.json | 2 |" in markdown.read_text(encoding="utf-8")
-    assert json.loads(result.read_text(encoding="utf-8"))["reward_version"] == 2
+def test_row_level_reward_version_applies_without_sample_level_field():
+    rows = [
+        {"group": "normal", "id": "a", "reward_version": 2, "samples": [sample(0.5, True)]},
+        {"group": "normal", "id": "b", "reward_version": 2, "samples": [generation_error_sample()]},
+    ]
+    summary = summarize_eval.summarize_rows(rows)
+    assert summary["reward_version"] == 2
+    assert summarize_eval.reward_version_counts(rows) == {2: 2}

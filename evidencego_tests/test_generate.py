@@ -178,7 +178,7 @@ def test_same_seed_across_processes_and_hash_seeds():
 
 def test_test_data_path_prefers_environment(tmp_path, monkeypatch):
     external = tmp_path / "external.jsonl"
-    external.write_text("", encoding="utf-8")
+    scenario.write_rows(str(external), generate.generate("test", 300, TEST_SEED))
     monkeypatch.setenv("EVIDENCEGO_TEST_DATA", str(external))
     assert eval_data.resolve_test_data_path(ROOT) == external
 

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -25,16 +26,28 @@ def acquisition_instructions() -> str:
     )
 
 
+def validate_test_data_path(path: Path) -> Path:
+    """測試集必須是一般檔案，而且 sha256 要跟固定 revision 的 test.jsonl 相同。"""
+    if not path.is_file():
+        raise ValueError(f"EvidenceGo 測試集不是一般檔案：{path}。{acquisition_instructions()}")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if digest != TEST_SHA256:
+        raise ValueError(
+            f"EvidenceGo 測試集 sha256 不符：{path} 是 {digest}，應是 {TEST_SHA256}。{acquisition_instructions()}"
+        )
+    return path
+
+
 def resolve_test_data_path(root: Path | None = None) -> Path:
     """回測試集 jsonl；`EVIDENCEGO_TEST_DATA` 優先，其次是過渡期的 repo 內檔。"""
     configured = os.environ.get(ENV_VAR)
     if configured:
         path = Path(configured).expanduser()
         if path.exists():
-            return path
+            return validate_test_data_path(path)
         raise FileNotFoundError(f"{ENV_VAR} 指向不存在的檔案：{path}。{acquisition_instructions()}")
     base = root if root is not None else Path(__file__).resolve().parents[1]
     committed = base / "evidencego_data" / "test.jsonl"
     if committed.exists():
-        return committed
+        return validate_test_data_path(committed)
     raise FileNotFoundError(f"找不到 EvidenceGo 測試集。{acquisition_instructions()}")

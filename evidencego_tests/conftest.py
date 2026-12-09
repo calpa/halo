@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -22,10 +23,16 @@ SIMPLIFIED_GUARD = set(
 def committed(split: str) -> list[dict]:
     """evidencego_data/<split>.jsonl；test 也接受 EVIDENCEGO_TEST_DATA 的外部檔。"""
     if split == "test":
+        configured = bool(os.environ.get(eval_data.ENV_VAR))
+        required = os.environ.get("EVIDENCEGO_TEST_DATA_REQUIRED") == "1"
         try:
             path = eval_data.resolve_test_data_path(ROOT)
         except FileNotFoundError as error:
+            if configured or required:
+                pytest.fail(str(error))
             pytest.skip(str(error))
+        except ValueError as error:
+            pytest.fail(str(error))
     else:
         path = DATA / f"{split}.jsonl"
         if not path.exists():
