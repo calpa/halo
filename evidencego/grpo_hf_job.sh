@@ -8,7 +8,8 @@
 #   bash evidencego/grpo_hf_job.sh --config <yaml>               # 正式跑
 #     [--run-dir DIR] [--end-step N] [--resume] [--model-alias 別名] -- --key=value …
 #
-# 正式跑的接棒：每一棒 --end-step 是這一棒結束時的步數，--max_steps 跟 --save_steps 用 CLI 覆蓋成同一個數；
+# 正式跑的接棒：每一棒 --end-step 是這一棒結束時的步數，--max_steps 用 CLI 覆蓋成它；--save_steps 固定 5，
+# 每 5 步存一次（job 超時也只損失不到 5 步；save_total_limit: 1 只留最新的一個）。
 # 第二棒起帶 --resume（resume_from_checkpoint: true，Halo 自己找 output_dir 裡最新的 checkpoint-N）。
 # 不能用映像檔內建的 halo launch grpo/environmental：它不會註冊 evidencego。
 set -euo pipefail
@@ -71,7 +72,7 @@ PY
 
 EXTRA=()
 if [ -n "$END_STEP" ]; then
-  EXTRA+=(--max_steps="$END_STEP" --save_steps="$END_STEP")
+  EXTRA+=(--max_steps="$END_STEP" --save_steps=5)
 fi
 if [ "$RESUME" = 1 ]; then
   EXTRA+=(--resume_from_checkpoint=true)

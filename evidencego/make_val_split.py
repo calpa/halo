@@ -44,11 +44,13 @@ def main() -> int:
 
     if args.check_halo:
         from halo.data.sources.loading import (  # noqa: PLC0415  # Halo 要 torch，只在映像檔裡載得動
-            load_dataset_from_source,
+            load_dataset_split,
             split_train_test,
         )
 
-        halo_rows = split_train_test(load_dataset_from_source(args.train), TEST_SIZE)["test"]
+        # jsonl 載進來是只有 train 的 DatasetDict，跟 Halo 的 GRPO 腳本一樣先取 train 再切
+        halo_dataset = load_dataset_split(args.train, split="train")
+        halo_rows = split_train_test(halo_dataset, TEST_SIZE)["test"]
         same = [row["id"] for row in halo_rows] == [row["id"] for row in rows]
         sys.stdout.write(f"[val] 跟 Halo 的切法一致：{same}\n")
         if not same:
