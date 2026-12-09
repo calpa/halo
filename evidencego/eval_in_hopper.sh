@@ -11,6 +11,7 @@
 #   EVAL_ARM        arm 的名字，寫進輸出檔名跟 protocol。預設 E0；不是原始模型一定要給（例如 E2b）。
 #   EVAL_DATA       評測的資料。沒給就是 repo 的 evidencego_data/test.jsonl（沒有就產生，核 sha256）。
 #   EVAL_BASE_URL   有值就經我們的轉送用那個端點（主辦自己用 vLLM 服務的時候）：不載模型、只轉送，牆鐘一樣（到期回 400）。
+#   EVAL_SERVED_NAME 上游真正的模型名稱（本機路徑或別名）。請求的 model 換成它；預設跟 EVAL_MODEL 一樣。
 #   EVAL_ROWS       列數，預設 300。      EVAL_BUDGET_S  牆鐘，預設 1320 秒（外層的硬殺是 27 分鐘）。
 #   EVAL_ATTENTION  先試這一種 attention（flash_attention_2 或 sdpa），不行再換；實際用到的寫進 limits.json 跟 protocol。
 #   EVAL_WORKERS / EVAL_BATCH / EVAL_SLOTS  沒給就照啟動時的顯示記憶體算（伺服器把選到的值印出來、寫進 limits.json）。
@@ -83,7 +84,9 @@ WORKERS="${EVAL_WORKERS:-}"
 if [ -n "${EVAL_BASE_URL:-}" ]; then
   # 主辦給了端點：我們的伺服器只轉送、不載模型，牆鐘跟自己生的時候一樣（到期回 400），不會只剩硬殺
   BASE="http://127.0.0.1:$PORT"
-  SERVER_ARGS=(--forward "${EVAL_BASE_URL%/}" --name "$MODEL" --workers "${EVAL_WORKERS:-32}" --stop-after "$BUDGET_S" --started-at "$START")
+  WORKERS="${EVAL_WORKERS:-32}"
+  SERVER_ARGS=(--forward "${EVAL_BASE_URL%/}" --name "$MODEL" --served-name "${EVAL_SERVED_NAME:-$MODEL}" \
+    --workers "$WORKERS" --stop-after "$BUDGET_S" --started-at "$START")
   echo "[judge] 用 ${EVAL_BASE_URL}，經我們的轉送（牆鐘一樣是 $LEFT 秒；轉送不會下種子）"
 else
   BATCH_ARGS=()

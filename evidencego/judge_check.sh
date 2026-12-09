@@ -55,6 +55,16 @@ run_command () {   # run_command <標籤> <eval_in_hopper.sh 的環境…>
   local log; log="$(ls -td "$EVAL_OUT"/run-* | head -n 1)/run.log"
   grep -E '^\[judge\]|overall:|^ +[a-z_]+: n=|trajectory:|沒有 --seed' "$log" | cut -c1-330 | tail -n 24
   grep '記憶體' "$(dirname "$log")/server.log" 2>/dev/null | tail -n 1
+  python3 - "$(dirname "$log")/server.log" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+spans = [float(x) for x in re.findall(r"一批 \d+ 個，這一段 ([0-9.]+) 秒", text)]
+sizes = [int(x) for x in re.findall(r"一批 (\d+) 個", text)]
+if spans:
+    print(f"server：{len(spans)} 段，生共 {sum(spans):.0f} 秒，平均一段 {sum(spans) / len(spans):.2f} 秒；一批平均 {sum(sizes) / len(sizes):.1f} 個")
+PY
   return $status
 }
 
@@ -70,7 +80,8 @@ fi
 echo "##### 2. 10 列逐回合比（溫度 0）#####"
 run_command ten EVAL_BUDGET_S=600 EVAL_ROWS=10 EVAL_DATA="$PWD/evidencego_data/val.jsonl" EVAL_WORKERS=10 || { echo "JUDGE-TEN-FAILED"; FAILED=1; }
 RUN10="$(ls -td "$EVAL_OUT"/run-* | head -n 1)"
-python -m evidencego.compare_servers "$REFERENCE" "$RUN10/e0-t0-20261209.jsonl" --limit 10 \
+# 兩個 10 列比都帶 --allow-differences：湊批跟補位本來就會在平手的地方分岔；真正的關卡是 150 列那個事先登記的標準
+python -m evidencego.compare_servers "$REFERENCE" "$RUN10/e0-t0-20261209.jsonl" --limit 10 --allow-differences \
   --json /tmp/T10-compare.json --dump-first /tmp/T10-vllm.txt --dump-second /tmp/T10-transformers.txt > /tmp/T10-compare.txt 2>&1
 COMPARE_RC=$?
 cut -c1-220 /tmp/T10-compare.txt
@@ -79,7 +90,7 @@ echo "##### 2b. 同樣的 10 列，attention 用 sdpa 再比一次（評審的 n
 run_command ten-sdpa EVAL_ATTENTION=sdpa EVAL_BUDGET_S=600 EVAL_ROWS=10 EVAL_DATA="$PWD/evidencego_data/val.jsonl" EVAL_WORKERS=10 || { echo "JUDGE-TEN-SDPA-FAILED"; FAILED=1; }
 RUN10B="$(ls -td "$EVAL_OUT"/run-* | head -n 1)"
 grep -m1 '伺服器的上限' "$RUN10B/run.log" | cut -c1-240
-python -m evidencego.compare_servers "$REFERENCE" "$RUN10B/e0-t0-20261209.jsonl" --limit 10 \
+python -m evidencego.compare_servers "$REFERENCE" "$RUN10B/e0-t0-20261209.jsonl" --limit 10 --allow-differences \
   --json /tmp/T10B-compare.json --dump-first /tmp/T10B-vllm.txt --dump-second /tmp/T10B-transformers.txt > /tmp/T10B-compare.txt 2>&1
 COMPARE_RC=$?
 cut -c1-220 /tmp/T10B-compare.txt

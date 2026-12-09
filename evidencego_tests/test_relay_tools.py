@@ -483,3 +483,22 @@ def test_transformers_server_fails_fast_when_the_worker_dies_and_bounds_the_hand
     )  # 佇列裡沒有人會生：等到的上限是剩餘的牆鐘（0.2 秒）
     assert (status, payload["error"]["type"]) == (400, "wall_clock") and time.monotonic() - started < 2
     assert real.handle({"messages": []})[0] == 400  # 已經到期：新的請求直接回 400
+
+
+def test_the_forwarder_renames_the_model_and_answers_models_with_our_name() -> None:
+    # 主辦的端點服務的模型名稱不一定等於我們這邊的名字（可能是本機路徑或別名）
+    sent: list[tuple[str, object]] = []
+    forwarder = serve_transformers.Forwarder(
+        "http://the-organizer:8000/", name="E0", stop_after=None, workers=1, served_name="/models/qwen3-4b"
+    )
+    forwarder._send = lambda path, payload: (sent.append((path, payload)) or (200, {"object": "list", "data": []}))  # type: ignore[method-assign]
+    body = {"model": "E0", "temperature": 0, "messages": [{"role": "user", "content": "查"}]}
+    assert forwarder.handle(body)[0] == 200
+    assert sent[-1] == ("/v1/chat/completions", {**body, "model": "/models/qwen3-4b"})
+    assert body["model"] == "E0"  # 原本的請求不動
+    status, listed = forwarder.models()
+    assert status == 200 and [item["id"] for item in listed["data"]] == ["E0"]  # 評測認的是我們這邊的名字
+    late = serve_transformers.Forwarder("http://the-organizer:8000", "E0", stop_after=0, workers=1, served_name="x")
+    assert late.handle(body) == late.wall_clock_error() and late.models()[0] == 400  # 到期一律 400
+    forwarder.pool.shutdown()
+    late.pool.shutdown()

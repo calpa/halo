@@ -524,7 +524,11 @@ class Engine(Deadline):
 
 
 class Forwarder(Deadline):
-    """不載模型，只把請求原樣轉給別的端點，負責牆鐘：到期回 400，等上游的時間也受牆鐘約束。"""
+    """不載模型，只把請求轉給別的端點，負責牆鐘：到期回 400，等上游的時間也受牆鐘約束。
+
+    請求裡的 `model` 換成上游真正的名稱（`served_name`，可能是本機路徑或別名）；`/v1/models` 回我們這邊的名字
+    （`name`），評測認的是這一個。
+    """
 
     def __init__(
         self,
@@ -534,10 +538,12 @@ class Forwarder(Deadline):
         workers: int,
         clock: Clock = time.monotonic,
         started_at: float | None = None,
+        served_name: str | None = None,
     ) -> None:
         super().__init__(stop_after, clock, started_at)
         self.upstream = upstream.rstrip("/")
         self.name = name
+        self.served_name = served_name or name
         self.alive = True
         self.pool = ThreadPoolExecutor(max_workers=max(1, workers))
 
@@ -559,7 +565,7 @@ class Forwarder(Deadline):
     def handle(self, body: dict) -> tuple[int, dict]:
         if self.expired():
             return self.wall_clock_error()
-        future = self.pool.submit(self._send, "/v1/chat/completions", body)
+        future = self.pool.submit(self._send, "/v1/chat/completions", {**body, "model": self.served_name})
         try:
             status, payload = future.result(timeout=self.bounded(float(body.get("timeout") or 600)))
         except FutureTimeout:
@@ -571,12 +577,16 @@ class Forwarder(Deadline):
         return (status, payload) if isinstance(payload, dict) else (502, {"error": {"message": str(payload)[:300]}})
 
     def models(self) -> tuple[int, object]:
+        """先確定上游連得上，再回我們這邊的名字（評測開始以前會核對模型名）。"""
         if self.expired():
             return self.wall_clock_error()
         try:
-            return self._send("/v1/models", None)
+            status, _ = self._send("/v1/models", None)
         except OSError as error:
             return 502, {"error": {"message": f"上游連不上：{error!r}"[:200]}}
+        if status != 200:
+            return 502, {"error": {"message": f"上游的 /v1/models 回 {status}"}}
+        return 200, {"object": "list", "data": [{"id": self.name, "object": "model", "owned_by": "upstream"}]}
 
 
 def main() -> None:
@@ -585,6 +595,9 @@ def main() -> None:
     parser.add_argument("--name", required=True)
     parser.add_argument("--forward", default=None, help="不載模型，把請求原樣轉給這個端點（例如 http://主辦:8000）")
     parser.add_argument("--workers", type=int, default=32, help="--forward 的時候最多同時轉幾個請求")
+    parser.add_argument(
+        "--served-name", default=None, help="--forward 的時候上游真正的模型名稱（請求的 model 換成它）"
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--batch", type=int, default=None, help="一批最多幾列；沒給就照顯示記憶體算")
@@ -607,7 +620,9 @@ def main() -> None:
     if args.attention and args.attention not in ATTENTIONS:
         raise SystemExit(f"--attention 只能是 {'、'.join(ATTENTIONS)}")
     if args.forward:
-        engine = Forwarder(args.forward, args.name, args.stop_after, args.workers, clock, args.started_at)
+        engine = Forwarder(
+            args.forward, args.name, args.stop_after, args.workers, clock, args.started_at, args.served_name
+        )
     else:
         if not args.model:
             raise SystemExit("要給模型，或是 --forward")
