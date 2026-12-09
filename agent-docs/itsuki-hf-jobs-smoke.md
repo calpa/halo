@@ -270,7 +270,9 @@ C16 那一步掉分的方式是話變長：回合從 5.65 變 10.63、撞到 12 
 - 量到的（H200、E2b 併好的權重）：`judge-check-e2b`（`6b19ab4e…c4e2`）載入 40 秒、下載 8 秒、5 局 60 秒、40 列 211 秒（16 個 worker）；`judge-check-e2b-2`（`6b19af48…cf1c`，一批 32 列、兩批輪流、64 個 worker）載入 42 秒、下載 10 秒、5 局 64 秒、80 列 161 秒；記憶體的尖峰 KV 19.3 GB、torch 配置 32.2 GB、保留 51.3 GB。
 - 10 列逐回合比（`compare_servers.py`，同一批留出集的前 10 列、溫度 0）：5 列一樣、5 列分岔；逐列的獎勵跟成功 9 比 10 一樣。剖析器跟 Hermes 的差分探針（優香的）2 萬個情況 0 個不同。
 - HF Jobs 有 80 GB 的 flavor：`a100-large`（1 張 A100 80 GB，一小時 2.5 美元，常常排不到）、`l40sx1`（48 GB）、`rtx-pro-6000`（96 GB）。
-- 還沒跑：排練那支（牆鐘 75 秒的短測、10 列比、留出集乘 2 的 300 列計時），等 luna 跟 miku 看過最後的 sha。
+- H200 的排練（`judge-rehearsal-h200`，a152155efa）：牆鐘 150 秒的短測退出 0（28 列寫完、122 列被牆鐘停下來、Halo 記成 generation_error、評測跑完）；E0 的 10 列比回合一樣 1 比 10、結果一樣 3 比 10；300 列的計時沒跑完（撞到 job 22 分鐘的上限，整支 1.83 美元）。
+- RTX PRO 6000（95 GB，規則列的評審硬體；`judge-timing-rtx6000pro`，d90d03bebc，E0、溫度 0、留出集乘 2 的 300 列）：`flash_attention_2` 沒有 kernel，退回 `sdpa`；46 列同時（一批 23、兩批）；300 列全部跑完，1216 秒；KV 尖峰 23.6 GB、torch 配置 35.9 GB、保留 74.2 GB；1.652、0.157（vLLM 的 E0 是 1.670、0.147）。
+- 評審映像檔內建的 halo 比 repo 舊：`eval_runner.py` 跟 `eval_contract.py` 是 11-24 的 19327c97，repo 的 base_commit d1828363 多了每個請求自己的 seed 跟推理內容兩個 commit。評審在乾淨的 checkout 上跑的是 checkout 的 `halo/`，所以排練的 tarball 要把 `halo/` 也包進去（蓋過 `/workspace/halo`），log 裡三個檔的 sha256 才會是 eval_runner.py `1020f2f6…`、episode_loop.py `7ac367aa…`、eval_contract.py `f7625cec…`。
 
 ## 第四包：環境回饋 GRPO 的 smoke
 

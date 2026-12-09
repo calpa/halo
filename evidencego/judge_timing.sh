@@ -5,6 +5,8 @@
 #
 #   hf jobs run --flavor rtx-pro-6000 … -v hf://datasets/calpaliu/evidencego-halo-src:/src:ro \
 #     -v hf://buckets/calpaliu/halo-runs:/outputs:ro public.ecr.aws/whitecircle/halo:hopper-1.3.0 \
+#   tarball 要用 git archive 從同一個 commit 包 evidencego 跟 halo（評審在乾淨的 checkout 上跑的是 checkout 的 halo/，
+#   不是映像檔內建的那一份；解開到 /workspace 會蓋過它）。
 #     bash -c 'tar -xzf /src/evidencego-src-<sha>.tar.gz -C /workspace && bash /workspace/evidencego/judge_timing.sh'
 set -uo pipefail
 cd /workspace

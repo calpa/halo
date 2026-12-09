@@ -118,13 +118,19 @@ E0 溫度 0 按家族（平均獎勵、success@1）：conflicting 1.599、0.179�
 
 主表是 vLLM 量的（映像檔 `vllm-0.32.0-1.3.0`）。評審的 `hopper-1.3.0` 裡沒有 vLLM、也沒有 sglang（torch 2.11.0+cu130、transformers 5.24.1、flash_attn、openai 1.109.1），規則又說 `eval_command` 不裝東西，所以提交件的評測用 `evidencego/serve_transformers.py`：transformers 的 `generate` 擋一個最小的 OpenAI 相容伺服器（釘住的模板、工具呼叫照 vLLM 0.32 的 Hermes 剖析器、同時進來的請求湊成一批分段生），指令是 `bash evidencego/eval_in_hopper.sh`。
 
+主表那些輪是用映像檔內建的 Halo 量的：`eval_runner.py` 跟 `eval_contract.py` 停在 11-24 的 19327c97（sha256 `9a9705b5…` 跟 `8f3cb55e…`）。評審在乾淨的 checkout 上跑的是 base_commit d1828363 的 `halo/`，比映像檔內建的多兩個上游 commit，差的只有每個請求自己的 seed 跟推理內容兩個選項；`episode_loop.py`、`engine_wire.py`、`response.py` 兩邊是同一份，所以 400 怎麼處理、回應怎麼讀是一樣的。
+
 取樣的協定（Halo 的評測每個請求自己送，軌跡檔第一行的 meta 記著）：溫度 0.7 的輪是 temperature 0.7、top_p 0.95、top_k 關、min_p 0.0、repetition_penalty 1.0；溫度 0 的輪是貪心。我們的伺服器照請求帶的參數，跟 vLLM 一樣。
 
 評審那一輪的協定：溫度 0、測試集 300 列、一個 seed；牆鐘保護 24 分鐘（從指令啟動算），到期以後還沒寫完的列不再生、算 0，輸出的第一行寫明幾列沒跑完。有給 seed 的時候照主表的協定（溫度 0.7、300 列）：0.7 是抽樣，transformers 跟 vLLM 的亂數不一樣，逐列不會相同，對得上的是協定跟整體的分布（差距應該落在跨 seed 的標準差以內，獎勵 0.012 到 0.018）。逐列比對、九成相同那個標準只用在溫度 0。
 
+在評審硬體那張卡上（RTX PRO 6000 Blackwell，95 GB；job `judge-timing-rtx6000pro`，E0、溫度 0、留出集乘 2 的 300 列）：`flash_attention_2` 在那張卡上沒有 kernel（`CUDA error: no kernel image is available for execution on the device`），伺服器退回 `sdpa`，照顯示記憶體定出 46 列同時（一批 23、兩批）。300 列全部跑完，整支指令 1216 秒（牆鐘是從啟動算 1320 秒，剩 104 秒）；KV 尖峰 23.6 GB，torch 配置峰值 35.9 GB、保留峰值 74.2 GB。300 列的平均獎勵 1.652、success@1 0.157；vLLM 的 E0 在同一批留出集（150 列、溫度 0）是 1.670、0.147。事先登記的目標「H200 上 12 分鐘以內」在這張卡上是 20.3 分鐘。
+
 在評審的映像檔裡量到的（H200，E2b 併好的權重）：載入到可以接請求 40 到 42 秒；從 Hub 下載 8 GB 的原始模型 8 到 10 秒；80 列、64 個 worker、溫度 0 要 161 秒（含評測啟動約 45 秒），照這個速度 300 列大約 8 分鐘。記憶體的尖峰：KV 19.3 GB，torch 配置 32.2 GB、保留 51.3 GB。80 列的平均獎勵 1.990、success@1 0.912，vLLM 同樣前 80 列是 1.9943、0.9125。
 
-10 列逐回合比（溫度 0，vLLM 對 transformers）：5 列每一回合都一樣；5 列在某個回合分岔（4 列是內文的字不同，1 列是工具的參數不同）。逐列的獎勵跟成功 10 列裡 9 列一樣（ego-f3-train0339：transformers 2.0 成功，vLLM 1.98 沒成功）。兩邊的數值不完全一樣，貪心生成會在前兩名幾乎平手的 token 分岔；分岔點的前兩名機率另外量，平手的算預期中的差異。剖析器本身跟 vLLM 0.32 的 Hermes 逐字對過：2 萬個情況 0 個不同（優香的差分探針，kb 的 `yuuka/halo/probe-hermes-parity-20261210.py`）。
+H200 的排練（`judge-rehearsal-h200`，E0）：牆鐘 150 秒的短測退出 0、158 秒結束，150 列裡 28 列寫完、122 列被牆鐘停下來，Halo 把它們記成 generation_error、評測繼續跑完；KV 尖峰 24.5 GB，torch 配置峰值 36.7 GB、保留峰值 52.8 GB。同一支裡 E0 的 10 列逐回合比：每一回合都一樣的 1 比 10、整局結果一樣的 3 比 10（transformers 10 列 1.773、0.100），E0 在兩台之間分岔得比 E2b 多。300 列的計時那一輪沒跑完（job 撞到 22 分鐘的上限）。
+
+E2b 的 10 列逐回合比（溫度 0，vLLM 對 transformers）：5 列每一回合都一樣；5 列在某個回合分岔（4 列是內文的字不同，1 列是工具的參數不同）。逐列的獎勵跟成功 10 列裡 9 列一樣（ego-f3-train0339：transformers 2.0 成功，vLLM 1.98 沒成功）。兩邊的數值不完全一樣，貪心生成會在前兩名幾乎平手的 token 分岔；分岔點的前兩名機率另外量，平手的算預期中的差異。剖析器本身跟 vLLM 0.32 的 Hermes 逐字對過：2 萬個情況 0 個不同（優香的差分探針，kb 的 `yuuka/halo/probe-hermes-parity-20261210.py`）。
 
 兩個差分測試（job `vllm-raw-probe-2`，vLLM 的映像檔、E2b 的權重、留出集前 10 列的 55 個 assistant 回合）：
 
