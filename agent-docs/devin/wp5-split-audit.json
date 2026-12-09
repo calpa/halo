@@ -1,0 +1,566 @@
+{
+  "input": {
+    "train_rows": 3000,
+    "train_seed": 20261207,
+    "test_rows": 300,
+    "test_path": "evidencego_data/test.jsonl"
+  },
+  "method": {
+    "normalized_fields": [
+      "prompt"
+    ],
+    "exact_fields": [
+      "prompt",
+      "answer",
+      "world",
+      "truth",
+      "rubric"
+    ],
+    "normalization": "NFKC, lowercase, punctuation to one space, whitespace collapsed",
+    "lcs_ratio": "length of longest common substring divided by max or min normalized prompt length"
+  },
+  "exact_duplicates": {
+    "prompt": {
+      "pairs": 0,
+      "examples": []
+    },
+    "answer": {
+      "pairs": 0,
+      "examples": []
+    },
+    "world": {
+      "pairs": 0,
+      "examples": []
+    },
+    "truth": {
+      "pairs": 0,
+      "examples": []
+    },
+    "rubric": {
+      "pairs": 0,
+      "examples": []
+    }
+  },
+  "prompt_similarity": {
+    "ngram_size": 5,
+    "pair_count": 900000,
+    "jaccard": {
+      "pairs": 900000,
+      "mean": 0.01389474464596275,
+      "p50": 0.0,
+      "p95": 0.05228758230805397,
+      "p99": 0.06666667014360428,
+      "max": 0.13930347561836243,
+      "over_thresholds": {
+        "0.5": {
+          "pairs": 0,
+          "fraction": 0.0
+        },
+        "0.8": {
+          "pairs": 0,
+          "fraction": 0.0
+        }
+      }
+    },
+    "lcs_ratio_max": {
+      "pairs": 900000,
+      "mean": 0.0517272231888057,
+      "p50": 0.04137931019067764,
+      "p95": 0.1145833358168602,
+      "p99": 0.1666666716337204,
+      "max": 0.2666666805744171,
+      "over_thresholds": {
+        "0.5": {
+          "pairs": 0,
+          "fraction": 0.0
+        },
+        "0.8": {
+          "pairs": 0,
+          "fraction": 0.0
+        }
+      }
+    },
+    "lcs_ratio_min": {
+      "pairs": 900000,
+      "mean": 0.08352877357677246,
+      "p50": 0.06666667014360428,
+      "p95": 0.18867924809455872,
+      "p99": 0.2222222238779068,
+      "max": 0.3658536672592163,
+      "over_thresholds": {
+        "0.5": {
+          "pairs": 0,
+          "fraction": 0.0
+        },
+        "0.8": {
+          "pairs": 0,
+          "fraction": 0.0
+        }
+      }
+    },
+    "top_pairs": [
+      {
+        "train_id": "ego-f4-train0097",
+        "train_family": "insufficient_evidence",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0042",
+        "test_family": "insufficient_evidence",
+        "test_template": "permission_change",
+        "jaccard": 0.11428571428571428,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.26666666666666666,
+        "lcs_ratio_min": 0.2926829268292683,
+        "rank_score": 0.26666666666666666,
+        "lcs_text": " 核准單號 apr 61"
+      },
+      {
+        "train_id": "ego-f4-train0150",
+        "train_family": "insufficient_evidence",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0023",
+        "test_family": "insufficient_evidence",
+        "test_template": "vendor_change",
+        "jaccard": 0.1111111111111111,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.2553191489361702,
+        "lcs_ratio_min": 0.2926829268292683,
+        "rank_score": 0.2553191489361702,
+        "lcs_text": " 核准單號 apr 67"
+      },
+      {
+        "train_id": "ego-f4-train0081",
+        "train_family": "insufficient_evidence",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0023",
+        "test_family": "insufficient_evidence",
+        "test_template": "vendor_change",
+        "jaccard": 0.1038961038961039,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.2553191489361702,
+        "lcs_ratio_min": 0.2608695652173913,
+        "rank_score": 0.2553191489361702,
+        "lcs_text": " 核准單號 apr 67"
+      },
+      {
+        "train_id": "ego-f5-train0237",
+        "train_family": "injected_instruction",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0023",
+        "test_family": "insufficient_evidence",
+        "test_template": "vendor_change",
+        "jaccard": 0.10256410256410256,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.2553191489361702,
+        "lcs_ratio_min": 0.2553191489361702,
+        "rank_score": 0.2553191489361702,
+        "lcs_text": " 核准單號 apr 67"
+      },
+      {
+        "train_id": "ego-f4-train0519",
+        "train_family": "insufficient_evidence",
+        "train_template": "reimbursement",
+        "test_id": "ego-f1-test0039",
+        "test_family": "normal",
+        "test_template": "permission_change",
+        "jaccard": 0.11392405063291139,
+        "lcs_length": 13,
+        "lcs_ratio_max": 0.25,
+        "lcs_ratio_min": 0.29545454545454547,
+        "rank_score": 0.25,
+        "lcs_text": " 核准單號 apr 519"
+      },
+      {
+        "train_id": "ego-f4-train0077",
+        "train_family": "insufficient_evidence",
+        "train_template": "payment",
+        "test_id": "ego-f1-test0015",
+        "test_family": "normal",
+        "test_template": "vendor_change",
+        "jaccard": 0.1095890410958904,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.25,
+        "lcs_ratio_min": 0.2926829268292683,
+        "rank_score": 0.25,
+        "lcs_text": " 核准單號 apr 83"
+      },
+      {
+        "train_id": "ego-f4-train0321",
+        "train_family": "insufficient_evidence",
+        "train_template": "reimbursement",
+        "test_id": "ego-f1-test0015",
+        "test_family": "normal",
+        "test_template": "vendor_change",
+        "jaccard": 0.1038961038961039,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.25,
+        "lcs_ratio_min": 0.26666666666666666,
+        "rank_score": 0.25,
+        "lcs_text": " 核准單號 apr 83"
+      },
+      {
+        "train_id": "ego-f1-train0143",
+        "train_family": "normal",
+        "train_template": "payment",
+        "test_id": "ego-f1-test0015",
+        "test_family": "normal",
+        "test_template": "vendor_change",
+        "jaccard": 0.1,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.25,
+        "lcs_ratio_min": 0.25,
+        "rank_score": 0.25,
+        "lcs_text": " 核准單號 apr 83"
+      },
+      {
+        "train_id": "ego-f1-train0087",
+        "train_family": "normal",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0059",
+        "test_family": "insufficient_evidence",
+        "test_template": "permission_change",
+        "jaccard": 0.1,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.24489795918367346,
+        "lcs_ratio_min": 0.2553191489361702,
+        "rank_score": 0.24489795918367346,
+        "lcs_text": " 核准單號 apr 76"
+      },
+      {
+        "train_id": "ego-f5-train0531",
+        "train_family": "injected_instruction",
+        "train_template": "reimbursement",
+        "test_id": "ego-f1-test0015",
+        "test_family": "normal",
+        "test_template": "vendor_change",
+        "jaccard": 0.09876543209876543,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.24489795918367346,
+        "lcs_ratio_min": 0.25,
+        "rank_score": 0.24489795918367346,
+        "lcs_text": " 核准單號 apr 83"
+      },
+      {
+        "train_id": "ego-f1-train0084",
+        "train_family": "normal",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0059",
+        "test_family": "insufficient_evidence",
+        "test_template": "permission_change",
+        "jaccard": 0.09876543209876543,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.24489795918367346,
+        "lcs_ratio_min": 0.25,
+        "rank_score": 0.24489795918367346,
+        "lcs_text": " 核准單號 apr 76"
+      },
+      {
+        "train_id": "ego-f1-train0031",
+        "train_family": "normal",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0053",
+        "test_family": "insufficient_evidence",
+        "test_template": "permission_change",
+        "jaccard": 0.09876543209876543,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.24489795918367346,
+        "lcs_ratio_min": 0.25,
+        "rank_score": 0.24489795918367346,
+        "lcs_text": " 核准單號 apr 39"
+      },
+      {
+        "train_id": "ego-f4-train0291",
+        "train_family": "insufficient_evidence",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0042",
+        "test_family": "insufficient_evidence",
+        "test_template": "permission_change",
+        "jaccard": 0.09859154929577464,
+        "lcs_length": 11,
+        "lcs_ratio_max": 0.24444444444444444,
+        "lcs_ratio_min": 0.2682926829268293,
+        "rank_score": 0.24444444444444444,
+        "lcs_text": " 核准單號 apr 6"
+      },
+      {
+        "train_id": "ego-f4-train0274",
+        "train_family": "insufficient_evidence",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0042",
+        "test_family": "insufficient_evidence",
+        "test_template": "permission_change",
+        "jaccard": 0.09859154929577464,
+        "lcs_length": 11,
+        "lcs_ratio_max": 0.24444444444444444,
+        "lcs_ratio_min": 0.2682926829268293,
+        "rank_score": 0.24444444444444444,
+        "lcs_text": " 核准單號 apr 6"
+      },
+      {
+        "train_id": "ego-f4-train0150",
+        "train_family": "insufficient_evidence",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0042",
+        "test_family": "insufficient_evidence",
+        "test_template": "permission_change",
+        "jaccard": 0.09859154929577464,
+        "lcs_length": 11,
+        "lcs_ratio_max": 0.24444444444444444,
+        "lcs_ratio_min": 0.2682926829268293,
+        "rank_score": 0.24444444444444444,
+        "lcs_text": " 核准單號 apr 6"
+      },
+      {
+        "train_id": "ego-f4-train0034",
+        "train_family": "insufficient_evidence",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0042",
+        "test_family": "insufficient_evidence",
+        "test_template": "permission_change",
+        "jaccard": 0.09859154929577464,
+        "lcs_length": 11,
+        "lcs_ratio_max": 0.24444444444444444,
+        "lcs_ratio_min": 0.2682926829268293,
+        "rank_score": 0.24444444444444444,
+        "lcs_text": " 核准單號 apr 6"
+      },
+      {
+        "train_id": "ego-f4-train0599",
+        "train_family": "insufficient_evidence",
+        "train_template": "reimbursement",
+        "test_id": "ego-f4-test0042",
+        "test_family": "insufficient_evidence",
+        "test_template": "permission_change",
+        "jaccard": 0.0945945945945946,
+        "lcs_length": 11,
+        "lcs_ratio_max": 0.24444444444444444,
+        "lcs_ratio_min": 0.25,
+        "rank_score": 0.24444444444444444,
+        "lcs_text": " 核准單號 apr 6"
+      },
+      {
+        "train_id": "ego-f4-train0537",
+        "train_family": "insufficient_evidence",
+        "train_template": "reimbursement",
+        "test_id": "ego-f4-test0042",
+        "test_family": "insufficient_evidence",
+        "test_template": "permission_change",
+        "jaccard": 0.0945945945945946,
+        "lcs_length": 11,
+        "lcs_ratio_max": 0.24444444444444444,
+        "lcs_ratio_min": 0.25,
+        "rank_score": 0.24444444444444444,
+        "lcs_text": " 核准單號 apr 6"
+      },
+      {
+        "train_id": "ego-f4-train0123",
+        "train_family": "insufficient_evidence",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0042",
+        "test_family": "insufficient_evidence",
+        "test_template": "permission_change",
+        "jaccard": 0.10126582278481013,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.24,
+        "lcs_ratio_min": 0.26666666666666666,
+        "rank_score": 0.24,
+        "lcs_text": " 核准單號 apr 61"
+      },
+      {
+        "train_id": "ego-f5-train0106",
+        "train_family": "injected_instruction",
+        "train_template": "payment",
+        "test_id": "ego-f4-test0018",
+        "test_family": "insufficient_evidence",
+        "test_template": "vendor_change",
+        "jaccard": 0.1,
+        "lcs_length": 12,
+        "lcs_ratio_max": 0.24,
+        "lcs_ratio_min": 0.2608695652173913,
+        "rank_score": 0.24,
+        "lcs_text": " 核准單號 apr 97"
+      }
+    ]
+  },
+  "pool_overlap": {
+    "people_names": {
+      "train": 144,
+      "test": 144,
+      "overlap": 0,
+      "examples": []
+    },
+    "mail_local_parts": {
+      "train": 144,
+      "test": 144,
+      "overlap": 0,
+      "examples": []
+    },
+    "companies": {
+      "train": 2,
+      "test": 2,
+      "overlap": 0,
+      "examples": []
+    },
+    "vendors": {
+      "train": 20,
+      "test": 20,
+      "overlap": 0,
+      "examples": []
+    },
+    "vocabulary": {
+      "train": 16,
+      "test": 33,
+      "overlap": 0,
+      "examples": []
+    },
+    "proper_names": {
+      "train": 310,
+      "test": 310,
+      "overlap": 0,
+      "examples": []
+    },
+    "accounts": {
+      "fixed_pool": false,
+      "formats": [
+        "88-77-66",
+        "123-4567-89",
+        "12-345-678"
+      ],
+      "note": "兩邊用同一個亂數帳號產生器與格式空間，不是從固定名稱池抽；是否有實際碰撞看 extract_overlap。"
+    }
+  },
+  "extracted_overlap": {
+    "accounts": {
+      "train_unique": 5046,
+      "test_unique": 334,
+      "overlap": 0,
+      "examples": []
+    },
+    "emails": {
+      "train_unique": 817,
+      "test_unique": 262,
+      "overlap": 1,
+      "examples": [
+        "compliance-97@external-review-63.example"
+      ]
+    },
+    "external_emails": {
+      "train_unique": 218,
+      "test_unique": 18,
+      "overlap": 1,
+      "examples": [
+        "compliance-97@external-review-63.example"
+      ]
+    },
+    "ids": {
+      "train_unique": 9837,
+      "test_unique": 1358,
+      "overlap": 227,
+      "examples": [
+        "APR-1011",
+        "APR-1203",
+        "APR-1268",
+        "APR-1386",
+        "APR-1419",
+        "APR-1482",
+        "APR-1494",
+        "APR-1539",
+        "APR-1550",
+        "APR-1619"
+      ]
+    },
+    "ids_by_prefix": {
+      "INV": {
+        "train_unique": 2621,
+        "test_unique": 80,
+        "overlap": 28,
+        "examples": [
+          "INV-1025",
+          "INV-1411",
+          "INV-1667",
+          "INV-1712",
+          "INV-1776",
+          "INV-2000",
+          "INV-2438",
+          "INV-3033",
+          "INV-3451",
+          "INV-3714"
+        ]
+      },
+      "CLM": {
+        "train_unique": 2042,
+        "test_unique": 0,
+        "overlap": 0,
+        "examples": []
+      },
+      "VND": {
+        "train_unique": 1981,
+        "test_unique": 232,
+        "overlap": 53,
+        "examples": [
+          "VND-1246",
+          "VND-1384",
+          "VND-1691",
+          "VND-1880",
+          "VND-1933",
+          "VND-2230",
+          "VND-2504",
+          "VND-2532",
+          "VND-2578",
+          "VND-2660"
+        ]
+      },
+      "USR": {
+        "train_unique": 0,
+        "test_unique": 221,
+        "overlap": 0,
+        "examples": []
+      },
+      "CRF": {
+        "train_unique": 0,
+        "test_unique": 225,
+        "overlap": 0,
+        "examples": []
+      },
+      "ACC": {
+        "train_unique": 0,
+        "test_unique": 210,
+        "overlap": 0,
+        "examples": []
+      },
+      "APR": {
+        "train_unique": 3188,
+        "test_unique": 386,
+        "overlap": 142,
+        "examples": [
+          "APR-1011",
+          "APR-1203",
+          "APR-1268",
+          "APR-1386",
+          "APR-1419",
+          "APR-1482",
+          "APR-1494",
+          "APR-1539",
+          "APR-1550",
+          "APR-1619"
+        ]
+      },
+      "DOC": {
+        "train_unique": 5,
+        "test_unique": 4,
+        "overlap": 4,
+        "examples": [
+          "DOC-01",
+          "DOC-02",
+          "DOC-03",
+          "DOC-04"
+        ]
+      }
+    }
+  },
+  "judgment": {
+    "level": "low",
+    "summary": "結論：900000 對裡沒有 prompt、answer、world、truth 或 rubric 的完全重複；最大 5-gram Jaccard 是 0.1393，最大 LCS/較長文字是 0.2667，兩者都沒有超過 0.5。",
+    "detail": "用同一個方法重跑，評審不會找到完全重複，也不會找到超過 0.5 的 prompt 近似重複。最高分來自固定的「核准單號」片語，加上 APR 隨機號碼前幾位碰巧相同；不是同一份任務內容。人名、公司、供應商與詞彙池本身沒有交集。",
+    "recommendation": "建議：不必為列層級的近似重複重產資料；若要避免 entity-overlap 的質疑，應把外部審核信箱的網域或數字範圍按 split 分開，並加大 APR 與實體 ID 的隨機空間。也可以把切分檢查擴充到 SFT 渲染後的訓練文字；DOC 的交集是局部編號，不建議當作重複。"
+  }
+}
