@@ -35,8 +35,13 @@ def is_scored_sample(sample: dict[str, Any]) -> bool:
 
 
 def explicit_sample_reward_version(row: dict[str, Any], sample: dict[str, Any]) -> int | None:
-    """sample、row 或 stats 明寫的版本；沒寫回 None，讓生產失敗的佔位不誤判成 v1。"""
+    """實際寫出的版本：軌跡的 evidencego info、sample、row 或 stats；沒寫回 None。"""
+    trajectory = sample.get("trajectory") or {}
+    info = trajectory.get("info") or {}
+    evidencego = info.get("evidencego") or {}
     stats = sample.get("stats") or {}
+    if "reward_version" in evidencego:
+        return int(evidencego["reward_version"])
     if "reward_version" in sample:
         return int(sample["reward_version"])
     if "reward_version" in row:
@@ -47,7 +52,7 @@ def explicit_sample_reward_version(row: dict[str, Any], sample: dict[str, Any]) 
 
 
 def sample_reward_version(row: dict[str, Any], sample: dict[str, Any]) -> int:
-    """reward_version 缺欄位代表第 2 版加入前的 v1 輸出；新版可放在 row、sample 或 stats。"""
+    """reward_version 缺欄位代表第 2 版加入前的 v1 輸出；新版可放在軌跡的 evidencego info、row、sample 或 stats。"""
     version = explicit_sample_reward_version(row, sample)
     return version if version is not None else 1
 
@@ -147,7 +152,7 @@ def summarize_rows(rows: list[dict[str, Any]]) -> dict[str, float]:
         "n": float(len(rows)),
         "scored_n": float(len(graded)),
         "failed_n": float(len(rows) - len(graded)),
-        "reward_version": float(next(iter(versions), 1)),
+        "reward_version": float(next(iter(versions))) if versions else None,
         "mean_reward": mean_or_nan([statistics.fmean(sample["reward"] for sample in samples) for samples in graded]),
         "success@1": mean_or_nan([float(samples[0]["success"]) for samples in graded]),
         "invalid": float(sum(1 for row in rows for sample in row["samples"] if "error" in sample)),
@@ -175,6 +180,16 @@ def summarize_rows(rows: list[dict[str, Any]]) -> dict[str, float]:
     return out
 
 
+def canonical_temperature(temperature: str | None) -> str:
+    """溫度按實際值 canonicalize；檔名省略代表主表的 0.7，跟顯式 -t0.7 相同。"""
+    if temperature is None:
+        return "0.7"
+    try:
+        return format(float(temperature), ".15g")
+    except ValueError:
+        return temperature
+
+
 def scan_directory(directory: Path) -> dict[tuple[str, str | None, int], dict[str, Any]]:
     """讀一個目錄裡所有合乎命名规则的評測 JSON，key 是 (experiment, temperature, seed)。"""
     entries = {}
@@ -182,7 +197,12 @@ def scan_directory(directory: Path) -> dict[tuple[str, str | None, int], dict[st
         parsed = parse_filename(path)
         if parsed is None:
             continue
-        key = (parsed["experiment"], parsed["temperature"], parsed["seed"])
+        key = (parsed["experiment"], canonical_temperature(parsed["temperature"]), parsed["seed"])
+        if key in entries:
+            raise ValueError(
+                f"duplicate effective temperature {key[1]} for {key[0]} seed {key[2]}: "
+                f"{entries[key]['path'].name} and {path.name}"
+            )
         parsed["rows"] = load_rows(path)
         parsed["summary"] = summarize_rows(parsed["rows"])
         entries[key] = parsed
@@ -191,7 +211,8 @@ def scan_directory(directory: Path) -> dict[tuple[str, str | None, int], dict[st
     by_version: dict[float, list[str]] = {}
     for parsed in entries.values():
         version = parsed["summary"]["reward_version"]
-        by_version.setdefault(version, []).append(parsed["path"].name)
+        if version is not None:
+            by_version.setdefault(version, []).append(parsed["path"].name)
     if len(by_version) != 1:
         detail = "; ".join(
             f"reward_version {int(version)}: {', '.join(sorted(names))}"
@@ -226,7 +247,7 @@ def matrix_keys(
             {temperature for temperature, _ in conditions}, key=lambda item: (item is not None, item or "")
         )
         if not temperatures:
-            temperatures = [None]
+            temperatures = ["0.7"]
         conditions = {(temperature, seed) for temperature in temperatures for seed in seeds}
     return experiments, sorted(conditions, key=condition_sort_key)
 
@@ -317,7 +338,8 @@ def markdown_report(
                 file_cell = "缺"
             else:
                 cells = [format_metric(entry["summary"].get(name), name) for name in metrics]
-                version_cell = str(int(entry["summary"]["reward_version"]))
+                version = entry["summary"]["reward_version"]
+                version_cell = "不明" if version is None else str(int(version))
                 file_cell = entry["path"].name
             lines.append(
                 f"| {experiment} | {temperature_label(temperature)} | {seed} | {file_cell} | {version_cell} | "
@@ -476,11 +498,22 @@ def result_block(
 
     if not eval_seeds:
         missing.append(f"no evaluation seeds at temperature {temperature_label(temperature)}")
-    versions = {int(entry["summary"]["reward_version"]) for entry in side_entries}
-    if not versions:
+    versions = {
+        int(entry["summary"]["reward_version"])
+        for entry in side_entries
+        if entry["summary"]["reward_version"] is not None
+    }
+    unknown_version_files = sorted(
+        entry["path"].name for entry in side_entries if entry["summary"]["reward_version"] is None
+    )
+    if unknown_version_files:
+        missing.append(f"missing reward_version in {', '.join(unknown_version_files)}")
+    if not side_entries:
         missing.append("no baseline/value eval files for this result")
+    elif not versions and not unknown_version_files:
+        missing.append("no scored samples carry a reward_version")
     elif versions != {2}:
-        detail = ", ".join(str(version) for version in sorted(versions))
+        detail = ", ".join(str(version) for version in sorted(versions)) or "none"
         missing.append(f"reward_version must be exactly 2 on both sides; saw {detail}")
 
     complete = not missing and len(paired) == len(eval_seeds)
@@ -491,7 +524,9 @@ def result_block(
         "temperature": temperature_label(temperature),
         "metric": "mean_reward",
         "unit": "mean episode reward",
-        "reward_version": 2 if versions == {2} else (sorted(versions)[0] if len(versions) == 1 else None),
+        "reward_version": 2
+        if versions == {2} and not unknown_version_files
+        else (sorted(versions)[0] if len(versions) == 1 else None),
         "repeats": len(paired),
         "seed": seeds[0] if len(seeds) == 1 and len(paired) == 1 else None,
         "conditions": (
@@ -520,9 +555,9 @@ def result_document(
     directory: Path,
 ) -> dict[str, Any]:
     """主表固定是溫度 0.7 的三個 seed；其他溫度各自是 reference，不跟主表平均。"""
-    main_conditions = [(temperature, seed) for temperature, seed in conditions if temperature is None]
+    main_conditions = [(temperature, seed) for temperature, seed in conditions if temperature == "0.7"]
     if not main_conditions:
-        main_conditions = [(None, seed) for seed in REQUIRED_MAIN_SEEDS]
+        main_conditions = [("0.7", seed) for seed in REQUIRED_MAIN_SEEDS]
     main = result_block(
         entries,
         main_conditions,
@@ -532,7 +567,7 @@ def result_document(
         role="main",
     )
     references = []
-    for temperature in sorted({temperature for temperature, _ in conditions if temperature is not None}):
+    for temperature in sorted({temperature for temperature, _ in conditions if temperature != "0.7"}):
         reference_conditions = [(item, seed) for item, seed in conditions if item == temperature]
         references.append(
             result_block(

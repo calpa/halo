@@ -275,3 +275,91 @@ def test_row_level_reward_version_applies_without_sample_level_field():
     summary = summarize_eval.summarize_rows(rows)
     assert summary["reward_version"] == 2
     assert summarize_eval.reward_version_counts(rows) == {2: 2}
+
+
+def test_reward_version_is_read_from_serialized_evidencego_trajectory_info():
+    versioned = sample(0.5, True)
+    versioned["trajectory"] = {"info": {"evidencego": {"reward_version": 2}}}
+    rows = [{"group": "normal", "id": "a", "samples": [versioned]}, failed_row("b")]
+    summary = summarize_eval.summarize_rows(rows)
+    assert summary["reward_version"] == 2
+    assert summarize_eval.reward_version_counts(rows) == {2: 1}
+
+
+def test_rows_with_only_generation_errors_have_unknown_version_and_no_mean():
+    summary = summarize_eval.summarize_rows([failed_row("a"), failed_row("b")])
+    assert summary["reward_version"] is None
+    assert summary["scored_n"] == 0
+    assert summary["failed_n"] == 2
+    assert math.isnan(summary["mean_reward"])
+    assert math.isnan(summary["success@1"])
+
+
+def test_explicit_t07_and_implicit_main_temperature_pair_as_the_same_value(tmp_path):
+    for seed, baseline_reward, value_reward in (
+        (20261209, 0.2, 0.4),
+        (20261210, 0.4, 0.6),
+        (20261211, 0.6, 0.8),
+    ):
+        write_rows(tmp_path / f"e0-t0.7-{seed}.json", baseline_reward, False, reward_version=2)
+        write_rows(tmp_path / f"e1-{seed}.json", value_reward, True, reward_version=2)
+    result = tmp_path / "out.json"
+    assert (
+        summarize_eval.main([str(tmp_path), "--markdown-out", str(tmp_path / "out.md"), "--json-out", str(result)])
+        == 0
+    )
+    data = json.loads(result.read_text(encoding="utf-8"))
+    assert data["status"] == "complete"
+    assert data["temperature"] == "0.7"
+    assert data["baseline"] == pytest.approx(0.4)
+    assert data["value"] == pytest.approx(0.6)
+    assert data["repeats"] == 3
+    assert data["references"] == []
+
+
+def test_duplicate_implicit_and_explicit_t07_for_one_arm_seed_is_rejected(tmp_path):
+    write_rows(tmp_path / "e0-20261209.json", 0.2, False, reward_version=2)
+    write_rows(tmp_path / "e0-t0.7-20261209.json", 0.3, False, reward_version=2)
+    with pytest.raises(ValueError, match="duplicate effective temperature 0.7"):
+        summarize_eval.scan_directory(tmp_path)
+
+
+def test_luna_temperature_zero_regression_does_not_enter_main_result(tmp_path):
+    for seed in (20261209, 20261210, 20261211):
+        write_rows(tmp_path / f"e0-{seed}.json", 1.0, True, reward_version=2)
+        write_rows(tmp_path / f"e1-{seed}.json", 1.0, True, reward_version=2)
+    write_rows(tmp_path / "e0-t0-20261209.json", 1.0, True, reward_version=2)
+    write_rows(tmp_path / "e1-t0-20261209.json", 2.0, True, reward_version=2)
+    result = tmp_path / "out.json"
+    assert (
+        summarize_eval.main([str(tmp_path), "--markdown-out", str(tmp_path / "out.md"), "--json-out", str(result)])
+        == 0
+    )
+    data = json.loads(result.read_text(encoding="utf-8"))
+    assert data["status"] == "complete"
+    assert data["baseline"] == 1.0
+    assert data["value"] == 1.0
+    assert data["repeats"] == 3
+    assert len(data["references"]) == 1
+    assert data["references"][0]["temperature"] == "0"
+    assert data["references"][0]["baseline"] == 1.0
+    assert data["references"][0]["value"] == 2.0
+    assert data["references"][0]["repeats"] == 1
+
+
+def test_all_error_side_has_no_valid_pair_and_missing_version_is_reported(tmp_path):
+    write_eval(tmp_path / "e0-20261209.json", [failed_row("a")])
+    write_eval(tmp_path / "e1-20261209.json", [scored_row("a", 0.4, True, reward_version=2)])
+    result = tmp_path / "out.json"
+    assert (
+        summarize_eval.main([str(tmp_path), "--markdown-out", str(tmp_path / "out.md"), "--json-out", str(result)])
+        == 0
+    )
+    data = json.loads(result.read_text(encoding="utf-8"))
+    assert data["status"] == "incomplete"
+    assert "baseline" not in data and "value" not in data
+    assert any("missing reward_version in e0-20261209.json" in item for item in data["missing"])
+    assert any("no common scored rows" in item for item in data["missing"])
+    assert data["points"][0]["common_n"] == 0
+    assert data["points"][0]["baseline_mean_reward_on_common"] is None
+    assert data["points"][0]["value_mean_reward_on_common"] is None
