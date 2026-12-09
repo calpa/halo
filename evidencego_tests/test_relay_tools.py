@@ -254,20 +254,25 @@ def test_compare_servers_lists_the_first_turn_that_differs() -> None:
     assert (shorter["same"], shorter["first_diff_turn"], shorter["what"]) == (False, 2, "turn_count")
 
 
-def test_judge_summary_counts_only_the_rows_that_finished() -> None:
+def test_judge_summary_counts_unfinished_rows_as_zero() -> None:
     rows = [
         {"id": "a", "reward": 2.0, "success": True, "group": "normal"},
         {"id": "b", "reward": 1.0, "success": False, "group": "normal"},
         {
             "id": "c",
-            "reward": 0.0,
-            "success": False,
+            "reward": None,
+            "success": None,
             "generation_error": "Error code: 400 - {'error': {'type': 'wall_clock'}}",
         },
-        {"id": "d", "reward": 0.0, "success": False, "generation_error": "boom"},
+        {"id": "d", "generation_error": "boom"},
     ]
     summary = judge_summary.summarize(rows, 1440)
     assert (summary["rows"], summary["finished"], summary["unfinished"]) == (4, 2, 2)
-    assert (summary["stopped_by_wall_clock"], summary["other_errors"]) == (1, 1)
-    assert (summary["mean_reward"], summary["success@1"]) == (1.5, 0.5)  # 沒跑完的兩列不算
-    assert summary["wall_clock_budget_s"] == 1440
+    assert (summary["stopped_by_wall_clock"], summary["other_errors"], summary["incomplete"]) == (1, 1, False)
+    assert (summary["mean_reward"], summary["success@1"]) == (0.75, 0.25)  # 沒跑完的兩列算 0、False（WP15b）
+    assert summary["mean_reward_finished_rows"] == 1.5  # 只給參考
+    assert summary["headline"] == "1 列沒跑完，原因是牆鐘（滿 1440 秒就不再接新的回合），這些列算 0"
+    assert summary["mean_reward_by_family"] == {"normal": 1.5, "": 0.0}
+    many = judge_summary.summarize([{"id": str(i), "generation_error": "wall_clock"} for i in range(31)], 60)
+    assert many["incomplete"] is True and (many["mean_reward"], many["success@1"]) == (0.0, 0.0)
+    assert judge_summary.summarize(rows[:2], 1440)["headline"] == "2 列全部跑完"
