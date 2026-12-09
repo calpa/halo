@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from evidencego import holdout_stats, relay_contract, stamp_eval, step_diag
+from evidencego import holdout_stats, relay_contract, stamp_eval, step_diag, train_stats
 
 
 def _checkpoint(path: Path, step: int, weights: bool = True) -> Path:
@@ -158,3 +158,19 @@ def test_holdout_stats_separate_the_token_limit_from_running_out_of_steps() -> N
     assert summary["format_ok"] == 0.5
     assert summary["finished"] == 0.5
     assert summary["generation_errors"] == 1
+
+
+def test_train_stats_read_the_overall_keys_not_the_per_template_ones() -> None:
+    line = (
+        "{'loss': '-0.0056', 'reward': '1.665', 'episode/truncation_rate': '0.04688', 'episode/format': '0.9219', "
+        "'episode/finished': '0.9531', 'sampling/degenerate_group_frac': '0.3125', 'step_time': '133.9', "
+        "'family/normal/reward': '1.991', 'template/reimbursement/truncation_rate': '0.03571'}"
+    )
+    summary = train_stats.summarize(train_stats.steps("noise\n" + line + "\nmore noise"))
+    assert summary["steps"] == 1
+    assert summary["truncation_rate"]["mean"] == 0.0469
+    assert summary["format"]["mean"] == 0.9219
+    assert summary["family_reward"] == {"normal": {"min": 1.991, "mean": 1.991, "max": 1.991}}
+    assert summary["passes"] is True
+    failed = train_stats.summarize(train_stats.steps(line.replace("'0.9219'", "'0.85'")))
+    assert failed["passes"] is False

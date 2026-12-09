@@ -176,13 +176,16 @@ if [ "${GPU_SAMPLE:-0}" = 1 ] && command -v nvidia-smi >/dev/null 2>&1; then
 fi
 start_ts="$(date +%s)"
 status=0
-torchrun --nproc_per_node="$NPROC" scripts/training/grpo/environmental_evidencego.py "$CONFIG" \
-  --rollout_server_url="$VLLM" "${EXTRA[@]}" ${TRAIN_ARGS[@]+"${TRAIN_ARGS[@]}"} || status=$?
+torchrun --nproc_per_node "$NPROC" scripts/training/grpo/environmental_evidencego.py "$CONFIG" \
+  --rollout_server_url="$VLLM" "${EXTRA[@]}" ${TRAIN_ARGS[@]+"${TRAIN_ARGS[@]}"} 2>&1 | tee /tmp/evidencego-train.log
+status=${PIPESTATUS[0]}
 if [ -n "$SAMPLER" ]; then
   kill "$SAMPLER" 2>/dev/null || true
   echo "[grpo] 訓練牆鐘 $(( $(date +%s) - start_ts )) 秒；卡上記憶體峰值 $(sort -n /tmp/gpu-mem.csv | tail -1) MiB（每 2 秒取樣）"
 fi
 [ "$status" = 0 ] || exit "$status"
+# 每一步的指標（Halo 印在 log 裡）：token 截斷率跟格式正確率是 E4 那一段事先登記的條件
+python -m evidencego.train_stats /tmp/evidencego-train.log
 # 探針事先登記的兩個數：有變異的群占幾成、幾個家族有變異（wrapper 在每一步以後記下每一局）
 if [ -n "$RUN_DIR" ]; then
   for diag in "$EVIDENCEGO_STEP_DIAG".step*.json; do
@@ -202,28 +205,32 @@ if [ -n "$RUN_DIR" ]; then
   HELP="$(python scripts/environments/inference/eval_evidencego.py --help 2>/dev/null || true)"
   TIMEOUT_ARGS=()
   printf '%s' "$HELP" | grep -q -- '--request_timeout' && TIMEOUT_ARGS=(--request_timeout "${EVAL_REQUEST_TIMEOUT:-600}")
-  STEM="$RUN_DIR/val-after-step$END_STEP"
-  python scripts/environments/inference/eval_evidencego.py \
-    --env_type evidencego \
-    --dataset evidencego_data/val.jsonl \
-    --split test \
-    --context_fields family \
-    --group_by family \
-    --success_threshold 2.0 \
-    --base_url "$VLLM/v1" \
-    --model "${MODEL_ALIAS:-$EXPECT_MODEL}" \
-    --num_examples 150 \
-    --max_workers 16 \
-    --temperature 0 \
-    --max_tokens "$EVAL_MAX_TOKENS" \
-    "${TIMEOUT_ARGS[@]}" \
-    --env_kwargs '{"prompt_variant": "base"}' \
-    --save_trajectories "$STEM.jsonl" \
-    --output_path "$STEM.json" 2>&1 | tail -n 30
-  python -m evidencego.row_scores "$STEM.jsonl" "$STEM-scores.jsonl"
-  python -m evidencego.stamp_eval "$STEM.json" "$STEM.jsonl" --prompt_variant base --arm "E3-step$END_STEP"
-  python -m evidencego.holdout_stats "$STEM.jsonl"
-  echo "[grpo] 驗證輸出在 $STEM.json"
+  # 每個溫度各評一次（EVAL_TEMPERATURES，預設只有 0；E4 的停損看 0.7，0 留著當參考）。
+  for temperature in ${EVAL_TEMPERATURES:-0}; do
+    STEM="$RUN_DIR/val-after-step$END_STEP"
+    [ "$temperature" = 0 ] || STEM="$STEM-t$temperature"
+    python scripts/environments/inference/eval_evidencego.py \
+      --env_type evidencego \
+      --dataset evidencego_data/val.jsonl \
+      --split test \
+      --context_fields family \
+      --group_by family \
+      --success_threshold 2.0 \
+      --base_url "$VLLM/v1" \
+      --model "${MODEL_ALIAS:-$EXPECT_MODEL}" \
+      --num_examples 150 \
+      --max_workers 16 \
+      --temperature "$temperature" \
+      --max_tokens "$EVAL_MAX_TOKENS" \
+      "${TIMEOUT_ARGS[@]}" \
+      --env_kwargs '{"prompt_variant": "base"}' \
+      --save_trajectories "$STEM.jsonl" \
+      --output_path "$STEM.json" 2>&1 | tail -n 30
+    python -m evidencego.row_scores "$STEM.jsonl" "$STEM-scores.jsonl"
+    python -m evidencego.stamp_eval "$STEM.json" "$STEM.jsonl" --prompt_variant base --arm "E3-step$END_STEP"
+    python -m evidencego.holdout_stats "$STEM.jsonl"
+    echo "[grpo] 驗證輸出在 $STEM.json"
+  done
   echo "[grpo] output_dir 裡的 checkpoint："
   ls -d "$EFFECTIVE_OUT"/checkpoint-* 2>/dev/null || echo "（沒有 checkpoint）"
 fi

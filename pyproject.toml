@@ -186,6 +186,7 @@ ignore = [
 "evidencego/effective_config.py" = ["T20"]
 "evidencego/step_diag.py" = ["T20"]
 "evidencego/holdout_stats.py" = ["T20"]
+"evidencego/train_stats.py" = ["T20"]
 # Build-time image checks: printing each result is their interface.
 "docker/**/verify_*.py" = ["T20"]
 # Build-time config-parity gate + its fixture generator: printed results are the interface.
