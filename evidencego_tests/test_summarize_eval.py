@@ -69,7 +69,7 @@ def test_summarize_rows_excludes_generation_error_like_eval_runner_and_counts_ro
     assert summary["scored_n"] == 1
     assert summary["failed_n"] == 1
     assert summary["mean_reward"] == 0.5
-    assert summary["success@1"] == 1.0
+    assert summary["success@1"] == 0.5
     assert summary["generation_errors"] == 1
     assert summary["invalid"] == 0
 
@@ -116,8 +116,8 @@ def test_single_seed_pair_is_incomplete_and_has_no_reportable_numbers(tmp_path):
     assert data["repeats"] == 1
     assert any("missing e0 seed 20261211" in item for item in data["missing"])
     assert data["points"][0]["label"] == "temperature 0.7, seed 20261209"
-    assert data["points"][0]["baseline_mean_reward_on_common"] == 0.2
-    assert data["points"][0]["value_mean_reward_on_common"] == 0.4
+    assert data["points"][0]["baseline_mean_reward"] == 0.2
+    assert data["points"][0]["value_mean_reward"] == 0.4
     assert data["references"] == []
 
 
@@ -194,13 +194,13 @@ def test_pair_comparison_uses_common_ids_and_reports_excluded_ids(tmp_path):
     data = json.loads(result.read_text(encoding="utf-8"))
     assert data["status"] == "incomplete"
     assert "baseline" not in data and "value" not in data
-    point = data["points"][0]
+    point = data["diagnostics"]["common_scored_row_points"][0]
     assert point["common_n"] == 1
     assert point["baseline_excluded_ids"] == ["a"]
     assert point["value_excluded_ids"] == ["c"]
     assert point["baseline_mean_reward_on_common"] == 0.4
     assert point["value_mean_reward_on_common"] == 0.8
-    assert data["id_mismatches"] == [{"seed": 20261209, "baseline_only_ids": ["a"], "value_only_ids": ["c"]}]
+    assert not any("scored row ids differ" in item for item in data["missing"])
 
 
 def test_family_table_keeps_generation_failed_rows_visible(tmp_path):
@@ -212,7 +212,7 @@ def test_family_table_keeps_generation_failed_rows_visible(tmp_path):
         == 0
     )
     text = markdown.read_text(encoding="utf-8")
-    assert "| e0 | 0.7 | 20261209 | forged_approval | 1 | 0 | 1 | NaN | NaN |" in text
+    assert "| e0 | 0.7 | 20261209 | forged_approval | 1 | 0 | 1 | 0.500 | 0.000 |" in text
     assert "| e0 | 0.7 | 20261209 | normal | 1 | 1 | 0 | 0.500 | 1.000 |" in text
 
 
@@ -291,8 +291,8 @@ def test_rows_with_only_generation_errors_have_unknown_version_and_no_mean():
     assert summary["reward_version"] is None
     assert summary["scored_n"] == 0
     assert summary["failed_n"] == 2
-    assert math.isnan(summary["mean_reward"])
-    assert math.isnan(summary["success@1"])
+    assert summary["mean_reward"] == 0.5
+    assert summary["success@1"] == 0.0
 
 
 def test_explicit_t07_and_implicit_main_temperature_pair_as_the_same_value(tmp_path):
@@ -359,7 +359,51 @@ def test_all_error_side_has_no_valid_pair_and_missing_version_is_reported(tmp_pa
     assert data["status"] == "incomplete"
     assert "baseline" not in data and "value" not in data
     assert any("missing reward_version in e0-20261209.json" in item for item in data["missing"])
-    assert any("no common scored rows" in item for item in data["missing"])
-    assert data["points"][0]["common_n"] == 0
-    assert data["points"][0]["baseline_mean_reward_on_common"] is None
-    assert data["points"][0]["value_mean_reward_on_common"] is None
+    assert data["points"][0]["baseline_failed_ids"] == ["a"]
+    assert data["diagnostics"]["common_scored_row_points"][0]["common_n"] == 0
+
+
+def test_failed_row_counts_as_r_zero_in_mean_and_success():
+    rows = [scored_row("a", 1.0, True), scored_row("b", 0.25, False), failed_row("c")]
+    summary = summarize_eval.summarize_rows(rows)
+    assert summary["mean_reward"] == pytest.approx((1.0 + 0.25 + 0.5) / 3)
+    assert summary["success@1"] == pytest.approx(1 / 3)
+
+
+def write_threshold_pair(directory, failed_count):
+    base = [scored_row(f"s{i}", 1.0, True, reward_version=2) for i in range(300 - failed_count)]
+    base += [failed_row(f"f{i}") for i in range(failed_count)]
+    value = [scored_row(row["id"], 1.0, True, reward_version=2) for row in base]
+    write_eval(directory / "e0-20261209.json", base)
+    write_eval(directory / "e1-20261209.json", value)
+    for seed in (20261210, 20261211):
+        write_rows(directory / f"e0-{seed}.json", 1.0, True, reward_version=2)
+        write_rows(directory / f"e1-{seed}.json", 1.0, True, reward_version=2)
+
+
+def threshold_result(tmp_path, failed_count):
+    write_threshold_pair(tmp_path, failed_count)
+    out = tmp_path / "out.json"
+    summarize_eval.main([str(tmp_path), "--markdown-out", str(tmp_path / "out.md"), "--json-out", str(out)])
+    return json.loads(out.read_text())
+
+
+def test_thirty_failed_rows_are_complete_and_ids_are_listed(tmp_path):
+    data = threshold_result(tmp_path, 30)
+    assert data["status"] == "complete"
+    point = data["points"][0]
+    assert point["baseline_failed_n"] == 30
+    assert set(point["baseline_failed_ids"]) == {f"f{i}" for i in range(30)}
+
+
+def test_thirty_one_failed_rows_are_incomplete(tmp_path):
+    data = threshold_result(tmp_path, 31)
+    assert data["status"] == "incomplete"
+    assert "baseline" not in data and "value" not in data
+    assert any("e0 has 31 generation failed rows" in item for item in data["missing"])
+
+
+def test_expect_rows_rejects_wrong_row_count(tmp_path):
+    write_rows(tmp_path / "e0-20261209.json", 1.0, True, reward_version=2)
+    with pytest.raises(ValueError, match="expected 300 rows"):
+        summarize_eval.main([str(tmp_path), "--expect-rows", "300"])
