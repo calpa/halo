@@ -64,11 +64,13 @@ def main() -> None:
             index += 1
     if not rest:
         raise SystemExit("用法：python -m evidencego.effective_config <yaml> [--key=value …] [--print key …]")
+    # 跟 scripts/training/grpo/environmental.py 的 import 一模一樣
+    from trl import GRPOConfig
+
+    from halo.configs.grpo_environmental import AsyncRolloutConfig, EnvironmentalGRPOScriptArguments, EnvironmentConfig
+    from halo.configs.parallelism_arguments import ParallelismArguments
     from halo.configs.parser import HaloArgumentParser
-    from halo.configs.grpo import GRPOConfig
-    from halo.configs.grpo_environmental import AsyncRolloutConfig
-    from halo.configs.script_arguments import EnvironmentConfig, ModelArguments, ParallelismArguments
-    from scripts.training.grpo.environmental import EnvironmentalGRPOScriptArguments
+    from halo.configs.script_arguments import ModelArguments
 
     parser = HaloArgumentParser(
         EnvironmentalGRPOScriptArguments, EnvironmentConfig, AsyncRolloutConfig, GRPOConfig, ModelArguments, ParallelismArguments
