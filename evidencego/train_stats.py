@@ -9,6 +9,9 @@ Halo 每一步會印一行像 dict 的東西（`{'loss': …, 'episode/truncatio
 條件用全部步數的平均判，最大跟最小也印出來。
 """
 
+# 在 job 的 log 裡跑的指令列工具：印出來的行就是介面
+# ruff: noqa: T201, T203
+
 from __future__ import annotations
 
 import json

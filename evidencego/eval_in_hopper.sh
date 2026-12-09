@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 提交件的 eval_command：評審的映像檔（hopper-1.3.0）裡沒有 vLLM，用 evidencego/serve_transformers.py 起伺服器。
 #   bash evidencego/eval_in_hopper.sh [模型] [seed]
-# 協定：測試集 300 列、base 提示、每一回合上限 2048；牆鐘保護 24 分鐘（從這個指令啟動算），到期以後還沒寫完的列
+# 協定：測試集 300 列、base 提示、每一回合上限 2048；牆鐘保護 22 分鐘（從這個指令啟動算），到期以後還沒寫完的列
 # 不再生、算 0，總結寫明幾列、為什麼。有給 seed 就照主表的協定：溫度 0.7、這個 seed 當這一輪的名字；沒給是溫度 0（貪心）。
 #
 # 介面（環境變數；模型跟 seed 也可以用第一、第二個參數給）：
@@ -10,8 +10,9 @@
 #                   沒辦法逐請求下種子，所以每一輪是獨立的抽樣，跟主表的三個 seed 一樣不能重現。
 #   EVAL_ARM        arm 的名字，寫進輸出檔名跟 protocol。預設 E0；不是原始模型一定要給（例如 E2b）。
 #   EVAL_DATA       評測的資料。沒給就是 repo 的 evidencego_data/test.jsonl（沒有就產生，核 sha256）。
-#   EVAL_BASE_URL   有值而且連得上，就用那個端點、不自己起伺服器（主辦自己用 vLLM 服務的時候）。這條路沒有我們的牆鐘保護。
-#   EVAL_ROWS       列數，預設 300。      EVAL_BUDGET_S  牆鐘，預設 1440 秒。
+#   EVAL_BASE_URL   有值就經我們的轉送用那個端點（主辦自己用 vLLM 服務的時候）：不載模型、只轉送，牆鐘一樣（到期回 400）。
+#   EVAL_ROWS       列數，預設 300。      EVAL_BUDGET_S  牆鐘，預設 1320 秒（外層的硬殺是 27 分鐘）。
+#   EVAL_ATTENTION  先試這一種 attention（flash_attention_2 或 sdpa），不行再換；實際用到的寫進 limits.json 跟 protocol。
 #   EVAL_WORKERS / EVAL_BATCH / EVAL_SLOTS  沒給就照啟動時的顯示記憶體算（伺服器把選到的值印出來、寫進 limits.json）。
 #   EVAL_OUT        輸出目錄的根；每一輪開一個唯一的子目錄（run-時間-程序）。沒給照順序試 repo 底下、系統暫存。
 # stdout 的第一行是給評審看的（幾列沒跑完、原因是什麼），接著是 halo 載自哪裡、總結的 JSON；評測自己的輸出都在那一輪
@@ -23,12 +24,12 @@ export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" OPENAI_API_KEY=local
 MODEL="${1:-${EVAL_MODEL:-Qwen/Qwen3-4B-Instruct-2507}}"
 GIVEN_SEED="${2:-${EVAL_SEED:-}}"
 ARM="${EVAL_ARM:-E0}"
-BUDGET_S="${EVAL_BUDGET_S:-1440}"
+BUDGET_S="${EVAL_BUDGET_S:-1320}"   # 伺服器的牆鐘，從指令啟動算；到期以後評測收到 400 自己結束，總結跟收尾留 5 分鐘以上
 ROWS="${EVAL_ROWS:-300}"
 PORT="${EVAL_PORT:-8000}"
 if [ -n "$GIVEN_SEED" ]; then
   SEED="$GIVEN_SEED"
-  TEMPERATURE_ARGS=()      # eval_e0_e1.sh 的預設是 0.7，檔名 e0-<seed>
+  TEMPERATURE_ARGS=(--temperature 0.7)   # 主表的協定，明寫；檔名 e0-<seed>
   SEED_ARGS=(--seed "$GIVEN_SEED")
 else
   SEED=20261209
@@ -52,8 +53,7 @@ choose_root () {   # 印出選中的目錄跟它的來源；三個都不能寫�
 }
 
 CHOSEN="$(choose_root)" || { echo "[judge] 輸出目錄三個都不能寫（EVAL_OUT、repo 底下、系統暫存）" >&2; exit 1; }
-RUN="${CHOSEN%%|*}/run-$(date +%Y%m%d-%H%M%S)-$$"
-mkdir -p "$RUN"
+RUN="$(mktemp -d "${CHOSEN%%|*}/run-$(date +%Y%m%d-%H%M%S)-XXXXXX")"   # 原子地建立：兩個容器共用同一個根目錄也不會撞
 exec 3>&1                                   # 3 是原本的 stdout：最後要給評審看的從這裡出去
 exec > "$RUN/run.log" 2>&1                 # 其餘的輸出都進 run.log
 MODE="溫度 0"
@@ -75,21 +75,27 @@ cleanup () { [ -z "$SERVER" ] || kill "$SERVER" 2>/dev/null || true; }
 trap cleanup EXIT
 DATA_ARGS=()
 [ -z "${EVAL_DATA:-}" ] || DATA_ARGS=(--dataset "$EVAL_DATA")
+export EVAL_LIMITS_JSON="$RUN/limits.json"   # stamp_eval 把實際用到的 attention 寫進 protocol
 
+LEFT=$((BUDGET_S - ($(date +%s) - START)))
+[ "$LEFT" -gt 60 ] || { echo "[judge] 啟動以前就用掉太多時間，只剩 $LEFT 秒" >&3; exit 1; }
+WORKERS="${EVAL_WORKERS:-}"
 if [ -n "${EVAL_BASE_URL:-}" ]; then
-  BASE="${EVAL_BASE_URL%/}"
-  WORKERS="${EVAL_WORKERS:-32}"
-  echo "[judge] 用 $BASE，不自己起伺服器（沒有我們的牆鐘保護，也沒有下種子）"
+  # 主辦給了端點：我們的伺服器只轉送、不載模型，牆鐘跟自己生的時候一樣（到期回 400），不會只剩硬殺
+  BASE="http://127.0.0.1:$PORT"
+  SERVER_ARGS=(--forward "${EVAL_BASE_URL%/}" --name "$MODEL" --workers "${EVAL_WORKERS:-32}" --stop-after "$BUDGET_S" --started-at "$START")
+  echo "[judge] 用 ${EVAL_BASE_URL}，經我們的轉送（牆鐘一樣是 $LEFT 秒；轉送不會下種子）"
 else
-  LEFT=$((BUDGET_S - ($(date +%s) - START)))
-  [ "$LEFT" -gt 60 ] || { echo "[judge] 啟動以前就用掉太多時間，只剩 $LEFT 秒" >&3; exit 1; }
   BATCH_ARGS=()
   [ -z "${EVAL_BATCH:-}" ] || BATCH_ARGS=(--batch "$EVAL_BATCH")
-  python -m evidencego.serve_transformers "$MODEL" --name "$MODEL" --port "$PORT" \
-    --slots "${EVAL_SLOTS:-2}" --wait-ms 1500 --stop-after "$LEFT" --limits-file "$RUN/limits.json" \
-    "${SEED_ARGS[@]+"${SEED_ARGS[@]}"}" "${BATCH_ARGS[@]+"${BATCH_ARGS[@]}"}" > "$RUN/server.log" 2>&1 &
-  SERVER=$!
-  BASE="http://127.0.0.1:$PORT"
+  SERVER_ARGS=(--slots "${EVAL_SLOTS:-2}" --wait-ms 1500 --stop-after "$BUDGET_S" --started-at "$START" --limits-file "$RUN/limits.json"
+    ${EVAL_ATTENTION:+--attention "$EVAL_ATTENTION"}
+    "${SEED_ARGS[@]+"${SEED_ARGS[@]}"}" "${BATCH_ARGS[@]+"${BATCH_ARGS[@]}"}")
+  echo "[judge] 自己起伺服器，牆鐘 $LEFT 秒"
+fi
+python -m evidencego.serve_transformers "$MODEL" --name "$MODEL" --port "$PORT" "${SERVER_ARGS[@]}" > "$RUN/server.log" 2>&1 &
+SERVER=$!
+if [ -z "${EVAL_BASE_URL:-}" ]; then
   python - "$BASE" "$MODEL" "$RUN/limits.json" "$LEFT" <<'PY'
 import json, sys, time, urllib.request
 
@@ -121,7 +127,7 @@ ARM_ARGS=()
 PREFIX=e0
 [ "$ARM" = E0 ] || PREFIX="e${ARM:1:1}"
 STATUS=0
-timeout "$((BUDGET_S - ($(date +%s) - START) + 120))" bash evidencego/eval_e0_e1.sh --model "$MODEL" "${ARM_ARGS[@]+"${ARM_ARGS[@]}"}" \
+timeout "$((BUDGET_S - ($(date +%s) - START) + 300))" bash evidencego/eval_e0_e1.sh --model "$MODEL" "${ARM_ARGS[@]+"${ARM_ARGS[@]}"}" \
   --only base --seeds "$SEED" "${TEMPERATURE_ARGS[@]+"${TEMPERATURE_ARGS[@]}"}" --max-tokens 2048 --max-workers "$WORKERS" \
   --num-examples "$ROWS" --vllm "$BASE" --out "$RUN" "${DATA_ARGS[@]+"${DATA_ARGS[@]}"}" || STATUS=$?
 SEED_NOTE="$(grep -m1 '沒有 --seed' "$RUN/run.log" || true)"

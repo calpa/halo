@@ -8,6 +8,9 @@
 兩個這裡都印。回合數、token 數、工具呼叫次數用來看訓練有沒有讓模型話變長或變短。
 """
 
+# 在 job 的 log 裡跑的指令列工具：印出來的行就是介面
+# ruff: noqa: T201, T203
+
 from __future__ import annotations
 
 import json

@@ -194,7 +194,9 @@ run() {
   echo "[eval] ===== $(basename "$stem") ====="
   python scripts/environments/inference/eval_evidencego.py "${args[@]}"
   python -m evidencego.row_scores "$stem.jsonl" "$stem-scores.jsonl"
-  python -m evidencego.stamp_eval "$stem.json" "$stem.jsonl" --prompt_variant "$variant" --arm "$ARM"
+  STAMP_ARGS=()
+  [ -z "${EVAL_LIMITS_JSON:-}" ] || [ ! -f "$EVAL_LIMITS_JSON" ] || STAMP_ARGS=(--limits "$EVAL_LIMITS_JSON")
+  python -m evidencego.stamp_eval "$stem.json" "$stem.jsonl" --prompt_variant "$variant" --arm "$ARM" "${STAMP_ARGS[@]+"${STAMP_ARGS[@]}"}"
 }
 
 if [ "$ONLY" = base ] || [ "$ONLY" = both ]; then

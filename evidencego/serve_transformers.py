@@ -2,10 +2,12 @@
 """評審的映像檔（`hopper-1.3.0`）裡沒有 vLLM：用 transformers 的 `generate` 擋一個最小的 OpenAI 相容伺服器。
 
     python -m evidencego.serve_transformers <模型的路徑或 repo> --name <請求時用的模型名> --port 8000
+    python -m evidencego.serve_transformers --forward http://主辦的端點 --name <模型名> --port 8000   # 只轉送、不載模型
 
 只實作評測會用的三個端點：`GET /v1/models`、`GET /health`（worker 死掉回 503）、`POST /v1/chat/completions`
 （`messages`、`tools`、`temperature`、`top_p`、`top_k`、`min_p`、`repetition_penalty`、`max_tokens`）。模板用釘住的那一份
-（`evidencego/chat_templates/qwen3-instruct-2507.jinja`），跟訓練、vLLM 一樣。
+（`evidencego/chat_templates/qwen3-instruct-2507.jinja`），跟訓練、vLLM 一樣。`--forward` 的模式什麼都不生，把請求原樣
+轉給別的端點（主辦自己用 vLLM 服務的時候），只負責牆鐘。
 
 取樣跟 vLLM 一樣的優先順序：請求有帶的參數照請求（`top_k` 是 -1 或 0 當作關掉），沒帶的不傳、讓 transformers 讀模型的
 generation_config；溫度 0 是貪心。一批用同一組參數，所以一次評測只用一種設定。
@@ -14,14 +16,20 @@ generation_config；溫度 0 是貪心。一批用同一組參數，所以一次
 一次生幾個：啟動的時候看顯示記憶體的總量決定最多幾列同時在生，分成幾批（`--slots`）輪流，每批最多 `--batch` 列；
 選到的值印出來，也可以寫進 `--limits-file`。同時進來的請求湊成一批（最多等 `--wait-ms` 毫秒），每一批分段生
 （`--chunk` 個 token 一段），寫完的列先放走。沒有 KV cache 跨請求留著，每一回合都重算整個對話。
+attention 依序試 flash_attention_2、sdpa、eager，每一種都先試生兩個 token，不行就換下一個（`load_model`）。
 
-牆鐘保護（`--stop-after` 秒，從伺服器啟動算）：滿了以後新的、還在排隊的、還在生的但還沒寫完的列一律回 400
-（`type` 是 `wall_clock`），不再生。每一批結束會印 KV 跟 GPU 記憶體的尖峰。
+牆鐘保護（`--stop-after` 秒，從啟動算）：每一批生以前、生回來以後都驗期限。滿了以後新的、還在排隊的、還在生但還沒回的
+一律回 400（`type` 是 `wall_clock`），不放行任何 200；HTTP 那一層等回應的時間也受同一個期限約束。worker 死掉時，
+還在等的請求立刻回 503。每一批結束會印 KV 跟 GPU 記憶體的尖峰。
 """
+
+# 在 job 的 log 裡跑的指令列工具：印出來的行就是介面
+# ruff: noqa: T201, T203
 
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import hashlib
 import json
@@ -31,6 +39,11 @@ import re
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -40,9 +53,12 @@ TOOL_CALL = re.compile(r"<tool_call>(.*?)</tool_call>|<tool_call>(.*)", re.S)
 TOOL_CALL_START = "<tool_call>"
 SAMPLING_KEYS = ("top_p", "top_k", "min_p", "repetition_penalty")
 WALL_CLOCK = "wall_clock"
+END_TOKENS = (151645, 151643)  # <|im_end|> 跟 <|endoftext|>：模型 generation_config 的兩個 eos
 # 一列最壞的情況：提示加上 2048 個新生成的 token，留 8192 個 token 的 KV；KV 最多用到顯示記憶體的這個比例
 ROW_TOKENS = 8192
 KV_SHARE = 0.55
+ATTENTIONS = ("flash_attention_2", "sdpa", "eager")
+Clock = Callable[[], float]
 
 
 def check_template() -> str:
@@ -79,7 +95,8 @@ def parse_assistant(text: str) -> tuple[str | None, list[dict]]:
     """vLLM 0.32 的 Hermes 剖析器（`vllm/tool_parsers/hermes_tool_parser.py` 的 `extract_tool_calls`）逐行照做。
 
     沒有 `<tool_call>` 就整段是內文。有：每一段用 `json.loads`（JSON 完整、只缺收尾標籤的也算，截斷的時候會這樣），
-    取 `name` 跟 `arguments`（參數用 `json.dumps` 轉回字串）；任何一段出任何錯，就整則原文當內文、零個呼叫。
+    取 `name`（一定要是字串：vLLM 把它交給有型別的 FunctionCall，別的型別驗不過）跟 `arguments`（參數用 `json.dumps`
+    轉回字串）；任何一段出任何錯，就整則原文當內文、零個呼叫。
     內文只取第一個 `<tool_call>` 之前的字，空的就是 None。
     """
     if TOOL_CALL_START not in text:
@@ -88,6 +105,8 @@ def parse_assistant(text: str) -> tuple[str | None, list[dict]]:
         calls = []
         for complete, open_ended in TOOL_CALL.findall(text):
             call = json.loads(complete if complete else open_ended)
+            if not isinstance(call, dict) or not isinstance(call["name"], str):
+                raise TypeError("name 一定要是字串")
             calls.append(
                 {
                     "type": "function",
@@ -96,7 +115,7 @@ def parse_assistant(text: str) -> tuple[str | None, list[dict]]:
             )
         content = text[: text.find(TOOL_CALL_START)]
         return (content if content else None), calls
-    except Exception:  # JSON 壞掉、不是物件、少了 name 或 arguments
+    except Exception:  # JSON 壞掉、不是物件、少了 name 或 arguments、name 不是字串
         return text, []
 
 
@@ -127,12 +146,49 @@ def completion(body: dict, text: str, token_ids: list[int], prompt_tokens: int) 
     }
 
 
-def stopped(tokens: list[int], eos: int, pad: int, cap: int) -> int | None:
-    """這一列寫完了就回傳它實際的長度（不含結束的 token），還沒寫完回 None。"""
+def stopped(tokens: list[int], ends: tuple[int, ...], cap: int) -> int | None:
+    """這一列寫完了就回傳它實際的長度（不含結束的 token，不超過上限），還沒寫完回 None。
+
+    一段一段生的關係，結束的 token 可能落在上限之後才被看到（上限不是一段的倍數的時候）：那時回上限，不能超過 max_tokens。
+    """
     for position, token in enumerate(tokens):
-        if token in (eos, pad):
-            return position
+        if token in ends:
+            return min(position, cap)
     return cap if len(tokens) >= cap else None
+
+
+def sampling_key(body: dict) -> tuple:
+    """一批只能有一組取樣參數（一批一起生）：參數一樣的才湊成一批，溫度 0 跟 0.7 不會混到。"""
+    return tuple(sorted(sampling_kwargs([body]).items()))
+
+
+class Pending:
+    """等著進批的請求。take(key) 只拿取樣參數跟這一批一樣的，不一樣的留給下一批。"""
+
+    def __init__(self) -> None:
+        self.items: collections.deque = collections.deque()
+        self.wake = threading.Condition()
+
+    def __len__(self) -> int:
+        with self.wake:
+            return len(self.items)
+
+    def put(self, item: dict) -> None:
+        with self.wake:
+            self.items.append(item)
+            self.wake.notify()
+
+    def take(self, key: tuple | None = None, timeout: float | None = None) -> dict | None:
+        with self.wake:
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while True:
+                for index, item in enumerate(self.items):
+                    if key is None or sampling_key(item["body"]) == key:
+                        del self.items[index]
+                        return item
+                if deadline is not None and deadline <= time.monotonic():
+                    return None
+                self.wake.wait(None if deadline is None else max(0.0, deadline - time.monotonic()))
 
 
 def row_budget(gpu_bytes: int, kv_bytes_per_token: int) -> int:
@@ -140,11 +196,9 @@ def row_budget(gpu_bytes: int, kv_bytes_per_token: int) -> int:
     return max(1, int(gpu_bytes * KV_SHARE // (ROW_TOKENS * kv_bytes_per_token)))
 
 
-ATTENTIONS = ("flash_attention_2", "sdpa", "eager")
-
-
-def load_model(name: str):
-    """依序試 flash_attention_2、sdpa、eager，載進來以後先生兩個 token 確定那張卡真的跑得動，回傳（模型, 用到哪一個）。
+def load_model(name: str, first: str | None = None):
+    """依序試 flash_attention_2、sdpa、eager（`first` 給了就先試那一個），載進來以後先生兩個 token 確定那張卡真的跑得動，
+    回傳（模型, 用到哪一個）。
 
     評審的硬體有 RTX 6000 PRO（Blackwell），flash_attn 在那張卡上可能沒有 kernel：載模型的時候不一定會丟例外，
     第一次生才會。所以每一種都先試生，不行就釋放、換下一個。
@@ -152,7 +206,8 @@ def load_model(name: str):
     import torch  # noqa: PLC0415
     from transformers import AutoModelForCausalLM  # noqa: PLC0415
 
-    for attention in ATTENTIONS:
+    order = ((first,) if first else ()) + tuple(kind for kind in ATTENTIONS if kind != first)
+    for attention in order:
         model = None
         try:
             model = AutoModelForCausalLM.from_pretrained(name, dtype="bfloat16", attn_implementation=attention)
@@ -166,6 +221,40 @@ def load_model(name: str):
             del model
             torch.cuda.empty_cache()
     raise SystemExit(f"三種 attention（{'、'.join(ATTENTIONS)}）在這張卡上都跑不起來")
+
+
+class Deadline:
+    """牆鐘：從 `started` 算滿 `stop_after` 秒就到期。時鐘可以換（測試用假時鐘）。"""
+
+    def __init__(
+        self, stop_after: float | None, clock: Clock = time.monotonic, started_at: float | None = None
+    ) -> None:
+        self.clock = clock
+        self.stop_after = stop_after
+        # started_at 是指令啟動的時刻（epoch 秒，配 time.time）：把載模型、等就緒以前用掉的時間也算進牆鐘
+        self.started = clock() if started_at is None else started_at
+
+    def expired(self) -> bool:
+        return self.stop_after is not None and self.clock() - self.started > self.stop_after
+
+    def remaining(self) -> float:
+        """距到期還有幾秒；沒有設牆鐘的時候是無限大。"""
+        if self.stop_after is None:
+            return math.inf
+        return max(0.0, self.stop_after - (self.clock() - self.started))
+
+    def bounded(self, seconds: float) -> float:
+        """等回應最多等幾秒：請求自己的逾時跟牆鐘取短的那個。"""
+        return max(0.0, min(seconds, self.remaining()))
+
+    def wall_clock_error(self) -> tuple[int, dict]:
+        return 400, {
+            "error": {
+                "type": WALL_CLOCK,
+                "message": f"牆鐘保護：滿 {self.stop_after:.0f} 秒，這一局沒有跑完",
+                "stop_after_s": self.stop_after,
+            }
+        }
 
 
 class Batch:
@@ -182,7 +271,7 @@ class Batch:
         self.last = None
 
 
-class Engine:
+class Engine(Deadline):
     def __init__(
         self,
         model: str,
@@ -193,7 +282,11 @@ class Engine:
         chunk: int,
         stop_after: float | None,
         seed: int | None,
+        clock: Clock = time.monotonic,
+        started_at: float | None = None,
+        attention: str | None = None,
     ) -> None:
+        super().__init__(stop_after, clock, started_at)
         # torch 跟 transformers 在這裡才 import：測試只 import 這個模組的純函式，機器上不必裝 torch
         import torch  # noqa: PLC0415
         from transformers import AutoTokenizer  # noqa: PLC0415
@@ -204,14 +297,13 @@ class Engine:
         self.slots = max(1, slots)
         self.chunk = chunk
         self.template = check_template()
-        self.started = time.monotonic()
-        self.stop_after = stop_after
         self.alive = True
+        self.pending: set[queue.Queue] = set()
         self.tokenizer = AutoTokenizer.from_pretrained(model)
         self.tokenizer.padding_side = "left"  # 新的 token 接在右邊，補的放左邊
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
-        self.model, self.attention = load_model(model)
+        self.model, self.attention = load_model(model, attention)
         if seed is not None:  # 取樣的亂數種子（一次下在啟動的時候；一批一起生，沒辦法逐請求下種子）
             torch.manual_seed(seed)
         config = self.model.config
@@ -219,20 +311,22 @@ class Engine:
         # 一個 token 的 KV：K 跟 V、每一層、每一個 KV 的頭、bf16 兩個 bytes
         self.kv_bytes_per_token = 2 * config.num_hidden_layers * config.num_key_value_heads * head_dim * 2
         self.gpu_bytes = torch.cuda.get_device_properties(0).total_memory
-        self.rows_total = row_budget(self.gpu_bytes, self.kv_bytes_per_token)
+        affordable = row_budget(self.gpu_bytes, self.kv_bytes_per_token)  # KV 的預算容得下幾列
         if batch is None:
-            self.batch = max(1, math.ceil(self.rows_total / self.slots))
+            self.batch = max(1, math.ceil(affordable / self.slots))
         else:
-            self.batch = max(1, batch)
-            self.rows_total = min(self.rows_total, self.batch * self.slots)
+            self.batch = min(max(1, batch), max(1, math.ceil(affordable / self.slots)))  # 明寫的 batch 也不能超過預算
+        self.rows_total = min(affordable, self.batch * self.slots)
         self.kv_peak_bytes = 0.0
         self.live: list[Batch] = []
-        self.queue: queue.Queue = queue.Queue()
+        self.pending = Pending()
+        self.waiters: set[queue.Queue] = set()  # 還沒回的請求：worker 死掉時立刻全部回 503
         threading.Thread(target=self.work, daemon=True).start()
 
     def limits(self) -> dict:
         gib = 2**30
         return {
+            "mode": "generate",
             "gpu_total_gib": round(self.gpu_bytes / gib, 1),
             "gpu": self.torch.cuda.get_device_name(0),
             "attention": self.attention,
@@ -240,18 +334,6 @@ class Engine:
             "rows_total": self.rows_total,
             "batch": self.batch,
             "slots": self.slots,
-        }
-
-    def expired(self) -> bool:
-        return self.stop_after is not None and time.monotonic() - self.started > self.stop_after
-
-    def wall_clock_error(self) -> tuple[int, dict]:
-        return 400, {
-            "error": {
-                "type": WALL_CLOCK,
-                "message": f"牆鐘保護：滿 {self.stop_after:.0f} 秒，這一局沒有跑完",
-                "stop_after_s": self.stop_after,
-            }
         }
 
     def note_memory(self) -> str:
@@ -291,28 +373,33 @@ class Engine:
                 **inputs,
                 max_new_tokens=self.chunk,
                 pad_token_id=self.tokenizer.pad_token_id,
-                eos_token_id=self.tokenizer.eos_token_id,
+                eos_token_id=list(END_TOKENS),
                 return_dict_in_generate=True,
                 **sampling_kwargs([item["body"] for item in group.items]),
             )
 
     def advance(self, group: Batch) -> None:
-        """一批生一段，寫完的列放走。"""
+        """一批生一段，寫完的列放走。生回來以後先驗期限：過期就整批回 400，不放行任何 200。"""
         torch = self.torch
         if group.cache is None:
             out = self.generate(group, input_ids=group.ids, attention_mask=group.mask)
-            fresh = out.sequences[:, group.ids.shape[1] :]
+            first = True
         else:
             out = self.generate(group, input_ids=group.last, attention_mask=group.mask, past_key_values=group.cache)
-            fresh = out.sequences[:, 1:]
+            first = False
+        if self.expired():
+            self.refuse([group.items[row] for row in group.waiting])
+            group.waiting = []
+            return
+        fresh = out.sequences[:, group.ids.shape[1] :] if first else out.sequences[:, 1:]
         group.cache = out.past_key_values
         group.last = out.sequences[:, -1:]
         group.mask = torch.cat([group.mask, torch.ones_like(fresh, dtype=group.mask.dtype)], dim=1)
         for row, token_ids in enumerate(fresh.tolist()):
             group.tokens[row].extend(token_ids)
-        eos, pad = self.tokenizer.eos_token_id, self.tokenizer.pad_token_id
+        ends = (*END_TOKENS, self.tokenizer.pad_token_id)
         for row in list(group.waiting):
-            stop = stopped(group.tokens[row], eos, pad, cap_of(group.items[row]["body"]))
+            stop = stopped(group.tokens[row], ends, cap_of(group.items[row]["body"]))
             if stop is None:
                 continue
             kept = group.tokens[row][:stop]
@@ -333,16 +420,25 @@ class Engine:
     def fail(self, items: list[dict], error: BaseException) -> None:
         self.answer(items, 500, {"error": {"message": f"{error!r}"[:300]}})
 
-    def gather(self, pending: list[dict], wait_s: float) -> None:
-        deadline = time.monotonic() + wait_s
-        while len(pending) < self.batch and not self.expired():
-            try:
-                pending.append(self.queue.get(timeout=max(0.0, deadline - time.monotonic())))
-            except queue.Empty:
+    def drain(self) -> None:
+        while True:
+            item = self.pending.take(timeout=0)
+            if item is None:
                 return
+            self.refuse([item])
+
+    def gather(self, pending: list[dict], wait_s: float) -> None:
+        """把取樣參數一樣的請求湊成一批，最多等 wait_s 秒；參數不一樣的留在佇列裡給下一批。"""
+        key = sampling_key(pending[0]["body"])
+        deadline = self.clock() + wait_s
+        while len(pending) < self.batch and not self.expired():
+            item = self.pending.take(key, timeout=max(0.0, deadline - self.clock()))
+            if item is None:
+                return
+            pending.append(item)
 
     def admit(self, active: list[Batch], pending: list[dict]) -> None:
-        """把湊好的一批開始生：tokenize 或搬上 CUDA 丟例外的時候，這一批回 500，worker 活著。"""
+        """把湊好的一批開始生：到期就回 400；tokenize 或搬上 CUDA 丟例外的時候，這一批回 500，worker 活著。"""
         self.gather(pending, self.wait_s)
         if self.expired():
             self.refuse(pending)
@@ -352,61 +448,143 @@ class Engine:
         except Exception as error:
             self.fail(pending, error)
 
+    def tick(self, active: list[Batch]) -> None:
+        """worker 的一輪：到期就全部回 400；否則有空位才開新的一批，然後每一批生一段（每一段生以前都驗期限）。"""
+        if self.expired():  # 牆鐘到了：還沒回的、還在排隊的都不再生，一律回 400
+            self.refuse([item for group in active for item in group.items if not item["reply"].full()])
+            active.clear()
+            self.drain()
+            time.sleep(0.05)
+            return
+        if len(active) < self.slots:
+            first = self.pending.take(timeout=None if not active else 0)  # 沒有在生的就等下一個請求
+            if first is not None:
+                self.admit(active, [first])
+        last_memory = None
+        for group in list(active):
+            if self.expired():
+                break  # 這一批還沒開始生：不留它，回到最前面全部回 400
+            started = self.clock()
+            try:
+                self.advance(group)
+                done = f"{len(group.items) - len(group.waiting)} 比 {len(group.items)} 寫完"
+            except Exception as error:  # 這一批每一個還在等的都回 500，伺服器不停
+                waiting = [group.items[row] for row in group.waiting]
+                group.waiting = []
+                self.fail(waiting, error)
+                done = "這一批失敗，還在等的都回 500"
+            memory = self.note_memory()
+            sys.stderr.write(f"[serve] 一批 {len(group.items)} 個，這一段 {self.clock() - started:.1f} 秒，{done}\n")
+            if memory != last_memory:
+                last_memory = memory
+                sys.stderr.write(f"[serve] 記憶體：{memory}\n")
+            sys.stderr.flush()
+            if not group.waiting:
+                active.remove(group)
+        if self.expired():  # 生到一半到期：還沒回的（這一輪沒輪到生的、生回來但是過期以後才寫完的）現在就回 400
+            self.refuse([item for group in active for item in group.items if not item["reply"].full()])
+            active.clear()
+            self.drain()
+
     def work(self) -> None:  # 只有這一條執行緒碰模型
         active: list[Batch] = []
         self.live = active
-        last_memory = None
         try:
             while True:
-                if self.expired():  # 牆鐘到了：還沒寫完的、還在排隊的都不再生，一律回 400
-                    self.refuse([item for group in active for item in group.items])
-                    active.clear()
-                    while True:
-                        try:
-                            self.refuse([self.queue.get_nowait()])
-                        except queue.Empty:
-                            break
-                    time.sleep(0.2)
-                    continue
-                if len(active) < self.slots:
-                    pending = []
-                    if active:  # 前面那批還在等寫得長的，新的請求開另一批
-                        if not self.queue.empty():
-                            pending.append(self.queue.get_nowait())
-                    else:
-                        pending.append(self.queue.get())  # 沒有在生的就等下一個請求
-                    if pending:
-                        self.admit(active, pending)
-                for group in list(active):
-                    started = time.monotonic()
-                    try:
-                        self.advance(group)
-                        done = f"{len(group.items) - len(group.waiting)} 比 {len(group.items)} 寫完"
-                    except Exception as error:  # 這一批每一個還在等的都回 500，伺服器不停
-                        waiting = [group.items[row] for row in group.waiting]
-                        group.waiting = []
-                        self.fail(waiting, error)
-                        done = "這一批失敗，還在等的都回 500"
-                    memory = self.note_memory()
-                    sys.stderr.write(
-                        f"[serve] 一批 {len(group.items)} 個，這一段 {time.monotonic() - started:.1f} 秒，{done}\n"
-                    )
-                    if memory != last_memory:
-                        last_memory = memory
-                        sys.stderr.write(f"[serve] 記憶體：{memory}\n")
-                    sys.stderr.flush()
-                    if not group.waiting:
-                        active.remove(group)
-        except BaseException as error:  # worker 真的死了：/health 跟 /v1/models 回 503，log 留原因
+                self.tick(active)
+        except BaseException as error:  # worker 真的死了：還沒回的（排隊的、在生的）立刻回 503
             self.alive = False
+            self.answer(
+                [{"reply": reply} for reply in list(self.waiters)],
+                503,
+                {"error": {"message": f"worker 停了：{error!r}"[:200]}},
+            )
             sys.stderr.write(f"[serve] worker 停了：{error!r}\n")
             sys.stderr.flush()
+
+    def handle(self, body: dict) -> tuple[int, dict]:
+        """HTTP 那一層收到一個 chat 請求：排隊、等回應。等的時間受請求自己的逾時跟牆鐘約束。"""
+        if not self.alive:
+            return 503, {"error": {"message": "worker 停了"}}
+        if self.expired():
+            return self.wall_clock_error()
+        reply: queue.Queue = queue.Queue(maxsize=1)
+        self.waiters.add(reply)
+        self.pending.put({"body": body, "reply": reply})
+        try:
+            return reply.get(timeout=self.bounded(float(body.get("timeout") or 600)))
+        except queue.Empty:
+            return (
+                self.wall_clock_error()
+                if self.expired()
+                else (504, {"error": {"message": "排隊超過請求的逾時", "type": "timeout"}})
+            )
+        finally:
+            self.waiters.discard(reply)
+
+
+class Forwarder(Deadline):
+    """不載模型，只把請求原樣轉給別的端點，負責牆鐘：到期回 400，等上游的時間也受牆鐘約束。"""
+
+    def __init__(
+        self,
+        upstream: str,
+        name: str,
+        stop_after: float | None,
+        workers: int,
+        clock: Clock = time.monotonic,
+        started_at: float | None = None,
+    ) -> None:
+        super().__init__(stop_after, clock, started_at)
+        self.upstream = upstream.rstrip("/")
+        self.name = name
+        self.alive = True
+        self.pool = ThreadPoolExecutor(max_workers=max(1, workers))
+
+    def limits(self) -> dict:
+        return {"mode": "forward", "upstream": self.upstream, "workers": self.pool._max_workers}
+
+    def _send(self, path: str, payload: dict | None) -> tuple[int, object]:
+        request = urllib.request.Request(
+            self.upstream + path,
+            data=None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=600) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode("utf-8", "replace")[:2000]
+
+    def handle(self, body: dict) -> tuple[int, dict]:
+        if self.expired():
+            return self.wall_clock_error()
+        future = self.pool.submit(self._send, "/v1/chat/completions", body)
+        try:
+            status, payload = future.result(timeout=self.bounded(float(body.get("timeout") or 600)))
+        except FutureTimeout:
+            return (
+                self.wall_clock_error()
+                if self.expired()
+                else (504, {"error": {"message": "等上游超過請求的逾時", "type": "timeout"}})
+            )
+        return (status, payload) if isinstance(payload, dict) else (502, {"error": {"message": str(payload)[:300]}})
+
+    def models(self) -> tuple[int, object]:
+        if self.expired():
+            return self.wall_clock_error()
+        try:
+            return self._send("/v1/models", None)
+        except OSError as error:
+            return 502, {"error": {"message": f"上游連不上：{error!r}"[:200]}}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("model")
+    parser.add_argument("model", nargs="?", help="模型的路徑或 repo；--forward 的時候不用給")
     parser.add_argument("--name", required=True)
+    parser.add_argument("--forward", default=None, help="不載模型，把請求原樣轉給這個端點（例如 http://主辦:8000）")
+    parser.add_argument("--workers", type=int, default=32, help="--forward 的時候最多同時轉幾個請求")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--batch", type=int, default=None, help="一批最多幾列；沒給就照顯示記憶體算")
@@ -414,14 +592,38 @@ def main() -> None:
     parser.add_argument("--slots", type=int, default=2)
     parser.add_argument("--chunk", type=int, default=32)
     parser.add_argument(
-        "--stop-after", type=float, default=None, help="牆鐘保護：伺服器啟動以後滿這麼多秒，就回 400、不再生"
+        "--stop-after", type=float, default=None, help="牆鐘保護：啟動以後滿這麼多秒，就回 400、不再生"
     )
     parser.add_argument("--limits-file", default=None, help="把選到的 batch、slots、最多幾列同時在生寫成 JSON")
     parser.add_argument("--seed", type=int, default=None, help="取樣的亂數種子（啟動的時候下一次）")
-    args = parser.parse_args()
-    engine = Engine(
-        args.model, args.name, args.batch, args.wait_ms, args.slots, args.chunk, args.stop_after, args.seed
+    parser.add_argument(
+        "--started-at", type=float, default=None, help="牆鐘從什麼時候算起（epoch 秒）：指令把自己啟動的時刻傳進來"
     )
+    parser.add_argument(
+        "--attention", default=None, help="先試這一種 attention（flash_attention_2、sdpa、eager），不行再換"
+    )
+    args = parser.parse_args()
+    clock = time.time if args.started_at is not None else time.monotonic
+    if args.attention and args.attention not in ATTENTIONS:
+        raise SystemExit(f"--attention 只能是 {'、'.join(ATTENTIONS)}")
+    if args.forward:
+        engine = Forwarder(args.forward, args.name, args.stop_after, args.workers, clock, args.started_at)
+    else:
+        if not args.model:
+            raise SystemExit("要給模型，或是 --forward")
+        engine = Engine(
+            args.model,
+            args.name,
+            args.batch,
+            args.wait_ms,
+            args.slots,
+            args.chunk,
+            args.stop_after,
+            args.seed,
+            clock,
+            args.started_at,
+            args.attention,
+        )
     limits = engine.limits()
     print("[serve] " + json.dumps(limits, ensure_ascii=False), flush=True)
     if args.limits_file:
@@ -431,7 +633,7 @@ def main() -> None:
         def log_message(self, *unused) -> None:
             pass
 
-        def send(self, status: int, payload: dict) -> None:
+        def send(self, status: int, payload) -> None:
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -440,14 +642,17 @@ def main() -> None:
             self.wfile.write(data)
 
         def do_GET(self) -> None:
-            if self.path.rstrip("/") == "/v1/models":
+            path = self.path.rstrip("/")
+            if path == "/v1/models":
                 if not engine.alive:
                     self.send(503, {"error": {"message": "worker 停了"}})
-                    return
-                self.send(
-                    200, {"object": "list", "data": [{"id": engine.name, "object": "model", "owned_by": "local"}]}
-                )
-            elif self.path.rstrip("/") in ("/health", ""):
+                elif isinstance(engine, Forwarder):
+                    self.send(*engine.models())
+                else:
+                    self.send(
+                        200, {"object": "list", "data": [{"id": engine.name, "object": "model", "owned_by": "local"}]}
+                    )
+            elif path in ("/health", ""):
                 self.send(200 if engine.alive else 503, {"ok": engine.alive})
             else:
                 self.send(404, {"error": {"message": "not found"}})
@@ -457,20 +662,7 @@ def main() -> None:
                 self.send(404, {"error": {"message": "not found"}})
                 return
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-            if not engine.alive:
-                self.send(503, {"error": {"message": "worker 停了"}})
-                return
-            if engine.expired():
-                self.send(*engine.wall_clock_error())
-                return
-            reply: queue.Queue = queue.Queue(maxsize=1)
-            engine.queue.put({"body": body, "reply": reply})
-            try:
-                status, payload = reply.get(timeout=float(body.get("timeout") or 600))
-            except queue.Empty:  # 排隊超過請求自己的逾時：照逾時回
-                self.send(504, {"error": {"message": "排隊超過請求的逾時", "type": "timeout"}})
-                return
-            self.send(status, payload)
+            self.send(*engine.handle(body))
 
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"[serve] READY {engine.name} on {args.host}:{args.port}", flush=True)

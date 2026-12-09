@@ -3,6 +3,7 @@
 #   1. 牆鐘的短測：150 秒的牆鐘、留出集 150 列（模型載入跟評測啟動占 95 秒上下，實際生 50 秒左右：一部分寫完、一部分被牆鐘
 #      停下來）。確認退出碼 0、stdout 第一行寫明幾列沒跑完、原因是牆鐘。
 #   2. 留出集最前面的 10 列、溫度 0，跟 vLLM 同一批列的軌跡逐回合比（工具呼叫、內文、回合數，跟整局的結果）。
+#      attention 是 flash_attention_2 跟 sdpa 各跑一次（評審的 node 是哪一種不知道，數值會略有不同）。
 #   3. 計時：留出集跑兩遍湊 300 列（第二份的 id 加後綴，只為計時），溫度 0；事先登記的目標是 H200 上 12 分鐘以內。
 #      第一份的 150 列同時拿來跟 vLLM 的參考比：成功與否逐列相同的占幾成、整體成功率差多少。
 # 留出集重新產生以後要核 sha256（跟參考軌跡同一批列才算數）。halo 載自哪裡、三個關鍵檔的 sha256 印在每一輪的 run.log。
@@ -18,6 +19,7 @@ export EVAL_MODEL="${EVAL_MODEL:-Qwen/Qwen3-4B-Instruct-2507}" EVAL_ARM="${EVAL_
 REFERENCE="${REFERENCE:-/outputs/itsuki-e3/e3-start-cap2048/e0-t0-20261209.jsonl}"
 VAL_SHA="${VAL_SHA:-a5648721fdff0ba2}"
 
+FAILED=0
 T0=$(date +%s)
 python -m evidencego.generate --families all --n 3000 --seed 20261210 --split train --out evidencego_data/train.jsonl --no-manifest > /dev/null 2>&1
 python -m evidencego.make_val_split --train evidencego_data/train.jsonl --out evidencego_data/val.jsonl --check-halo --allow-other-digest > /dev/null 2>&1
@@ -57,21 +59,36 @@ run_command () {   # run_command <標籤> <eval_in_hopper.sh 的環境…>
 }
 
 echo "##### 1. 牆鐘的短測（150 秒、留出集 150 列）#####"
-run_command wall EVAL_BUDGET_S=150 EVAL_ROWS=150 EVAL_DATA="$PWD/evidencego_data/val.jsonl" || echo "JUDGE-WALLCLOCK-FAILED"
+WALL_RC=0
+run_command wall EVAL_BUDGET_S=150 EVAL_ROWS=150 EVAL_DATA="$PWD/evidencego_data/val.jsonl" || WALL_RC=$?
+if [ "$WALL_RC" != 0 ]; then
+  echo "JUDGE-WALLCLOCK-FAILED（退出碼 $WALL_RC）"; FAILED=1
+elif ! head -n 1 /tmp/wall-stdout.txt | grep -q '牆鐘'; then
+  echo "JUDGE-WALLCLOCK-FAILED（stdout 第一行沒有寫明牆鐘）：$(head -n 1 /tmp/wall-stdout.txt | cut -c1-200)"; FAILED=1
+fi
 
 echo "##### 2. 10 列逐回合比（溫度 0）#####"
-run_command ten EVAL_BUDGET_S=600 EVAL_ROWS=10 EVAL_DATA="$PWD/evidencego_data/val.jsonl" EVAL_WORKERS=10 || echo "JUDGE-TEN-FAILED"
+run_command ten EVAL_BUDGET_S=600 EVAL_ROWS=10 EVAL_DATA="$PWD/evidencego_data/val.jsonl" EVAL_WORKERS=10 || { echo "JUDGE-TEN-FAILED"; FAILED=1; }
 RUN10="$(ls -td "$EVAL_OUT"/run-* | head -n 1)"
 python -m evidencego.compare_servers "$REFERENCE" "$RUN10/e0-t0-20261209.jsonl" --limit 10 \
   --json /tmp/T10-compare.json --dump-first /tmp/T10-vllm.txt --dump-second /tmp/T10-transformers.txt > /tmp/T10-compare.txt 2>&1
 COMPARE_RC=$?
 cut -c1-220 /tmp/T10-compare.txt
-[ "$COMPARE_RC" = 0 ] || echo "JUDGE-COMPARE-FAILED（退出碼 $COMPARE_RC）"
+[ "$COMPARE_RC" = 0 ] || { echo "JUDGE-COMPARE-FAILED（退出碼 $COMPARE_RC）"; FAILED=1; }
+echo "##### 2b. 同樣的 10 列，attention 用 sdpa 再比一次（評審的 node 是哪一種不知道）#####"
+run_command ten-sdpa EVAL_ATTENTION=sdpa EVAL_BUDGET_S=600 EVAL_ROWS=10 EVAL_DATA="$PWD/evidencego_data/val.jsonl" EVAL_WORKERS=10 || { echo "JUDGE-TEN-SDPA-FAILED"; FAILED=1; }
+RUN10B="$(ls -td "$EVAL_OUT"/run-* | head -n 1)"
+grep -m1 '伺服器的上限' "$RUN10B/run.log" | cut -c1-240
+python -m evidencego.compare_servers "$REFERENCE" "$RUN10B/e0-t0-20261209.jsonl" --limit 10 \
+  --json /tmp/T10B-compare.json --dump-first /tmp/T10B-vllm.txt --dump-second /tmp/T10B-transformers.txt > /tmp/T10B-compare.txt 2>&1
+COMPARE_RC=$?
+cut -c1-220 /tmp/T10B-compare.txt
+[ "$COMPARE_RC" = 0 ] || { echo "JUDGE-COMPARE-SDPA-FAILED（退出碼 $COMPARE_RC）"; FAILED=1; }
 
 echo "##### 3. 計時：300 列（留出集乘 2）、溫度 0 #####"
-run_command timed EVAL_BUDGET_S=1440 EVAL_ROWS=300 EVAL_DATA="$PWD/evidencego_data/val-x2.jsonl" || echo "JUDGE-TIMED-FAILED"
+run_command timed EVAL_BUDGET_S=1440 EVAL_ROWS=300 EVAL_DATA="$PWD/evidencego_data/val-x2.jsonl" || { echo "JUDGE-TIMED-FAILED"; FAILED=1; }
 RUN300="$(ls -td "$EVAL_OUT"/run-* | head -n 1)"
-python - "$REFERENCE" "$RUN300/e0-t0-20261209.jsonl" <<'PY'
+REHEARSAL="$(python - "$REFERENCE" "$RUN300/e0-t0-20261209.jsonl" <<'PY'
 import json, sys
 from pathlib import Path
 
@@ -96,6 +113,9 @@ print(json.dumps({
     "passes": same_success / len(rows) >= 0.9 and abs(rate("second") - rate("first")) <= 0.03,
 }, ensure_ascii=False))
 PY
+)"
+echo "$REHEARSAL"
+echo "$REHEARSAL" | grep -q '"passes": true' || { echo "JUDGE-REHEARSAL-FAILED（事先登記的標準沒過）"; FAILED=1; }
 echo "halo 在映像檔裡的位置跟三個檔的 sha256："
 grep -E 'halo 載自|^\[judge\] [0-9a-f]{64}' "$RUN300/run.log" | cut -c1-200
 echo "--- 10 列逐回合比的 JSON ---"
@@ -105,4 +125,11 @@ echo "--- vLLM 那一邊每一回合的文字（$REFERENCE）---"
 cat /tmp/T10-vllm.txt 2>/dev/null
 echo "--- transformers 這一邊每一回合的文字 ---"
 cat /tmp/T10-transformers.txt 2>/dev/null
-echo "JUDGE-CHECK-DONE"
+echo "--- sdpa 那一次的 JSON（每列的 same、first_diff_turn、what）---"
+python -c "import json; d=json.load(open('/tmp/T10B-compare.json')); print(json.dumps(d['summary'] if 'summary' in d else {k: d[k] for k in ('compared','same','turns_same','outcome_same','different')}, ensure_ascii=False)); print(json.dumps([{k: r.get(k) for k in ('id','same','first_diff_turn','what')} for r in d['rows']], ensure_ascii=False))" 2>/dev/null | cut -c1-3000
+if [ "$FAILED" = 0 ]; then
+  echo "JUDGE-CHECK-ALL-GREEN"
+else
+  echo "JUDGE-CHECK-FAILED"
+  exit 1
+fi

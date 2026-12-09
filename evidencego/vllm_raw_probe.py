@@ -11,6 +11,9 @@
 結果寫進 --out，也印成一行（gzip 再 base64），因為 bucket 的同步不保證、log 平台會留。
 """
 
+# 在 job 的 log 裡跑的指令列工具：印出來的行就是介面
+# ruff: noqa: T201, T203
+
 from __future__ import annotations
 
 import argparse

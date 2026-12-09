@@ -7,6 +7,9 @@
 登記的規則：三成以上的群有變異、而且至少三個家族有變異，就從這個起點開第一棒。
 """
 
+# 在 job 的 log 裡跑的指令列工具：印出來的行就是介面
+# ruff: noqa: T201, T203
+
 from __future__ import annotations
 
 import json

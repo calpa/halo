@@ -9,6 +9,9 @@
 （標記檔 pushed 是 true、步數是 N）。任何一件不對就退出 1，並且印出原因。
 """
 
+# 在 job 的 log 裡跑的指令列工具：印出來的行就是介面
+# ruff: noqa: T201, T203
+
 from __future__ import annotations
 
 import argparse

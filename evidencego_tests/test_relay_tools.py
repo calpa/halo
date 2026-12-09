@@ -1,6 +1,9 @@
 """接棒合約跟評測協定標記的測試：起訖不合就不放行，標記寫進 JSON 跟軌跡檔的 meta。"""
 
 import json
+import queue
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -251,9 +254,13 @@ def test_transformers_server_names_a_cut_turn_length_even_with_a_complete_call()
     }  # 參數是 JSON 字串
     assert message["tool_calls"][0]["id"].startswith("call_")
     assert whole["usage"] == {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
-    assert serve_transformers.stopped([5, 6, 2, 9], 2, 0, 8) == 2  # 碰到結束的 token
-    assert serve_transformers.stopped([5, 6, 7], 2, 0, 3) == 3  # 寫到上限還沒結束
-    assert serve_transformers.stopped([5, 6, 7], 2, 0, 8) is None
+    assert serve_transformers.stopped([5, 6, 2, 9], (2, 0), 8) == 2  # 碰到結束的 token
+    assert serve_transformers.stopped([5, 6, 7], (2, 0), 3) == 3  # 寫到上限還沒結束
+    assert serve_transformers.stopped([5, 6, 7], (2, 0), 8) is None
+    assert (
+        serve_transformers.stopped([5, 6, 7, 2], (2,), 3) == 3
+    )  # 結束的 token 落在上限以後才看到：回上限，不超過 max_tokens
+    assert serve_transformers.END_TOKENS == (151645, 151643)
 
 
 def test_transformers_server_takes_sampling_parameters_from_the_request_like_vllm() -> None:
@@ -345,14 +352,134 @@ def test_judge_summary_counts_unfinished_and_missing_rows_as_zero() -> None:
         1,
         False,
     )
-    assert summary["mean_reward"] == 0.5  # (2 + 1) 除以計畫的 6 列：沒跑完的、沒有紀錄的都算 0（WP15b）
+    assert summary["mean_reward"] == round(5 / 6, 4)  # (2 + 1 + 四列各 0.5) 除以計畫的 6 列（WP15b）
     assert summary["success@1"] == round(1 / 6, 4)
     assert summary["mean_reward_finished_rows"] == 1.5  # 只給參考
-    assert summary["mean_reward_by_family"] == {"normal": 1.5, "": 0.0}
+    assert summary["mean_reward_by_family"] == {"normal": 1.5, "": 0.5}
+    assert summary["unfinished_by_cause"] == {"wall_clock": 1, "boom": 1}  # 照實際的原因計數
+    assert judge_summary._cause("Request timed out. APITimeoutError: x") == "APITimeoutError"
     assert summary["headline"] == (
-        "1 列沒跑完，原因是牆鐘（滿 1440 秒就不再生）、1 列沒跑完，原因是別的錯誤、"
-        "2 列沒有紀錄（計畫 6 列，檔案裡只有 4 列），這些列都算 0"
+        "1 列沒跑完，原因是牆鐘（滿 1440 秒就不再生）、1 列沒跑完，原因是 boom、"
+        "2 列沒有紀錄（計畫 6 列，檔案裡只有 4 列），這些列照 WP15b 算（獎勵 0.5、成功 False）"
     )
+    assert summary["failed_row_reward"] == 0.5 and "WP15b" in summary["basis"]
     many = judge_summary.summarize([{"id": str(i), "generation_error": "wall_clock"} for i in range(31)], 60)
-    assert many["incomplete"] is True and (many["mean_reward"], many["success@1"]) == (0.0, 0.0)
+    assert many["incomplete"] is True and (many["mean_reward"], many["success@1"]) == (0.5, 0.0)
     assert judge_summary.summarize(rows[:2], 1440)["headline"] == "2 列全部跑完"
+
+
+def test_transformers_server_refuses_a_name_that_is_not_a_string_like_hermes() -> None:
+    # vLLM 把 name 交給有型別的 FunctionCall（name 是 str）：None、數字、list、bool 都驗不過，走例外分支；空字串可以
+    for bad in ("5", "null", "[1]", "true", "{}"):
+        text = f'<tool_call>{{"name": {bad}, "arguments": {{}}}}</tool_call>'
+        assert serve_transformers.parse_assistant(text) == (text, []), bad
+    empty = '<tool_call>{"name": "", "arguments": {}}</tool_call>'
+    assert serve_transformers.parse_assistant(empty) == (
+        None,
+        [{"type": "function", "function": {"name": "", "arguments": "{}"}}],
+    )
+
+
+def test_transformers_server_only_batches_requests_with_the_same_sampling() -> None:
+    greedy = serve_transformers.sampling_key({"temperature": 0})
+    assert greedy == serve_transformers.sampling_key({"temperature": 0.0}) == serve_transformers.sampling_key({})
+    sampled = serve_transformers.sampling_key({"temperature": 0.7, "top_p": 0.95, "top_k": -1})
+    assert sampled != greedy and sampled == serve_transformers.sampling_key(
+        {"temperature": 0.7, "top_p": 0.95, "top_k": 0}
+    )
+    pending = serve_transformers.Pending()
+    hot = {"body": {"temperature": 0.7, "top_p": 0.95, "top_k": -1}, "reply": None}
+    cold = {"body": {"temperature": 0}, "reply": None}
+    pending.put(hot)
+    pending.put(cold)
+    pending.put(hot)
+    assert (
+        pending.take(sampled, timeout=0) is hot and pending.take(sampled, timeout=0) is hot
+    )  # 溫度 0 的那個留給下一批
+    assert pending.take(timeout=0) is cold and pending.take(timeout=0) is None
+
+
+class _Clock:
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _engine_without_a_model(clock: _Clock, stop_after: float | None) -> serve_transformers.Engine:
+    engine = object.__new__(serve_transformers.Engine)  # 不跑 __init__：不載模型
+    serve_transformers.Deadline.__init__(engine, stop_after, clock)
+    engine.alive = True
+    engine.torch = None  # advance() 開頭只讀這一個；生是假的
+    engine.slots = 2
+    engine.batch = 4
+    engine.wait_s = 0
+    engine.pending = serve_transformers.Pending()
+    engine.waiters = set()
+    engine.live = []
+    engine.note_memory = lambda: "（測試不量記憶體）"
+    return engine
+
+
+def _batch(count: int) -> serve_transformers.Batch:
+    items = [{"body": {"temperature": 0, "max_tokens": 32}, "reply": queue.Queue(maxsize=1)} for _ in range(count)]
+    return serve_transformers.Batch(items, None, None, [10] * count)
+
+
+def _statuses(group: serve_transformers.Batch) -> list[int]:
+    return [item["reply"].get_nowait()[0] for item in group.items]
+
+
+def test_transformers_server_never_answers_200_for_a_segment_that_comes_back_after_the_deadline() -> None:
+    clock = _Clock(59.0)
+    engine = _engine_without_a_model(clock, stop_after=1.0)  # 60 秒到期
+    engine.generate = lambda group, **inputs: (setattr(clock, "now", 61.0), object())[1]  # 59 秒開始生、61 秒回來
+    group = _batch(2)
+    engine.advance(group)
+    assert _statuses(group) == [400, 400] and group.waiting == []
+
+
+def test_transformers_server_does_not_start_the_second_slot_once_the_deadline_passes() -> None:
+    clock = _Clock(59.5)
+    engine = _engine_without_a_model(clock, stop_after=1.0)
+    generated: list[int] = []
+
+    def generate(group: serve_transformers.Batch, **inputs) -> object:
+        generated.append(len(group.items))
+        clock.now = 61.0
+        return object()
+
+    engine.generate = generate
+    late = _batch(3)
+    engine.pending.put(late.items[0])  # 還在排隊的
+    first, second = _batch(2), _batch(2)
+    active = [first, second]
+    engine.tick(active)
+    assert generated == [2]  # 第一個 slot 生了、回來已經過期；第二個 slot 沒有開始生
+    assert _statuses(first) == [400, 400] and _statuses(second) == [400, 400]
+    assert late.items[0]["reply"].get_nowait()[0] == 400 and not active
+
+
+def test_transformers_server_fails_fast_when_the_worker_dies_and_bounds_the_handler_wait_by_the_wall_clock() -> None:
+    dying = _engine_without_a_model(_Clock(0.0), stop_after=None)
+    waiting = queue.Queue(maxsize=1)
+    dying.waiters.add(waiting)
+
+    def explode(active: list) -> None:
+        raise RuntimeError("cuda out of memory")
+
+    dying.tick = explode  # worker 第一輪就死
+    worker = threading.Thread(target=dying.work, daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    assert dying.alive is False and waiting.get_nowait()[0] == 503  # 還在等的立刻收到 503，不等自己的 600 秒
+    assert dying.handle({"messages": []})[0] == 503
+
+    real = _engine_without_a_model(time.monotonic, stop_after=0.2)
+    started = time.monotonic()
+    status, payload = real.handle(
+        {"timeout": 600, "messages": []}
+    )  # 佇列裡沒有人會生：等到的上限是剩餘的牆鐘（0.2 秒）
+    assert (status, payload["error"]["type"]) == (400, "wall_clock") and time.monotonic() - started < 2
+    assert real.handle({"messages": []})[0] == 400  # 已經到期：新的請求直接回 400

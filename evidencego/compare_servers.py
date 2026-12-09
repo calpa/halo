@@ -10,7 +10,11 @@
 - 整局：reward、success、truncated（步數用完還沒 finish）、length_capped（有回合撞 token 上限，也就是那一回合的
   finish_reason 是 length）、generation_error。
 全部一樣才算這一列一樣；不一樣的列出第一個差的回合跟差在哪。逐列的結果存成 JSON，兩邊每一回合的文字各存一份。
+有任何一列不一樣就退出 1（`--allow-differences` 可以放行），排練才不會被讀成綠燈。
 """
+
+# 在 job 的 log 裡跑的指令列工具：印出來的行就是介面
+# ruff: noqa: T201, T203
 
 from __future__ import annotations
 
@@ -108,6 +112,9 @@ def main() -> None:
     parser.add_argument("--json", type=Path, default=None, help="逐列的結果存成這個 JSON")
     parser.add_argument("--dump-first", type=Path, default=None)
     parser.add_argument("--dump-second", type=Path, default=None)
+    parser.add_argument(
+        "--allow-differences", action="store_true", help="有不一樣的列也不退出 1（預設有不一樣就退出 1）"
+    )
     args = parser.parse_args()
     first, second = load(Path(args.first)), load(Path(args.second))
     ids = ordered_ids(first, args.limit)
@@ -153,6 +160,9 @@ def main() -> None:
     ):
         if path:
             path.write_text("\n".join(dump(label, episodes[key]) for key in ids) + "\n", encoding="utf-8")
+    if summary["different"] and not args.allow_differences:  # 排練不可以被讀成綠燈
+        print(f"[compare] {len(summary['different'])} 列不一樣，退出 1")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
