@@ -93,7 +93,7 @@
 
 ## 20261210 的狀況（優香）
 
-`competition/submission.yaml` 跟 `competition/SUBMISSION.md` 已經照「E2b 受評、原始模型當對照」填好（miku 決定，站長還要確認）；`final_review` 仍是 `false`。`result` 的 headline 是 Halo 總獎勵，1.5109 對 1.5175（三個評測 seed 各一輪）；`points` 有 14 個：逐 seed 的獎勵、success@1、溫度 0 那一輪、逐家族的 success@1、E1 這個參考 arm，跟 E4 的留出集。數字是優香從逐列分數檔重算的（`agent-docs/eval-results/cap2048-scores/`，九個檔各 300 列），跟 `agent-docs/itsuki-e3-e4-negative-result-20261210.md` 的正式表一致；寫進 manifest 的是四位小數，沒有往有利的方向捨入。
+`competition/submission.yaml` 跟 `competition/SUBMISSION.md` 已經照「E2b 受評、原始模型當對照」填好（miku 決定，站長還要確認）；`final_review` 仍是 `false`。`result` 的 headline 是 task success@1，0.0778 對 0.1356（三個評測 seed 各一輪；miku 看過結果以後定的，事先登記的門檻是定在 Halo 總獎勵上，1.5109 對 1.5175 在 `points` 裡，limitations 有寫）；`points` 有 14 個：逐 seed 的獎勵、success@1、溫度 0 那一輪、逐家族的 success@1、E1 這個參考 arm，跟 E4 的留出集。數字是優香從逐列分數檔重算的（`agent-docs/eval-results/cap2048-scores/`，九個檔各 300 列），跟 `agent-docs/itsuki-e3-e4-negative-result-20261210.md` 的正式表一致；寫進 manifest 的是四位小數，沒有往有利的方向捨入。
 
 還缺的，照先後：
 
