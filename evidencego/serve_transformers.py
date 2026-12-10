@@ -641,16 +641,12 @@ class Engine(Deadline):
 
 
 def _socket_of(response) -> object:
-    """urllib 的回應底下那個 socket（CPython 的 HTTPResponse.fp 是 socket 的檔案物件）；拿不到回 None。"""
-    return getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
-
-
-def _error_text(error: urllib.error.HTTPError) -> str:
-    """上游的錯誤回應裡的前幾個字（最多讀 2000 個 bytes）。"""
-    try:
-        return error.read(2000).decode("utf-8", "replace")[:500]
-    except Exception:  # 讀不了就不印內文
-        return ""
+    """urllib 的回應底下那個 socket（CPython 的 HTTPResponse.fp 是 socket 的檔案物件；HTTPError 的 fp 才是 HTTPResponse）；
+    拿不到回 None。"""
+    inner = getattr(response, "fp", None)
+    if hasattr(inner, "fp"):  # HTTPError：多包一層
+        inner = inner.fp
+    return getattr(getattr(inner, "raw", None), "_sock", None)
 
 
 class Forwarder(Deadline):
@@ -680,10 +676,11 @@ class Forwarder(Deadline):
     def limits(self) -> dict:
         return {"mode": "forward", "upstream": self.upstream, "workers": self.pool._max_workers}
 
-    def _read(self, response) -> bytes | None:
-        """把上游的回應一段一段讀完：socket 的逾時只管單一次讀，所以每讀一段就重設成剩餘的牆鐘（絕對期限），
-        慢吞吞的上游拖不過牆鐘。到期了回 None。"""
+    def _read(self, response, limit: int | None = None) -> bytes | None:
+        """把上游的回應一段一段讀完（limit 給了就最多讀那麼多 bytes）：socket 的逾時只管單一次讀，所以每讀一段就重設成
+        剩餘的牆鐘（絕對期限），慢吞吞的上游拖不過牆鐘。到期了回 None。"""
         chunks = []
+        size = 0
         while True:
             left = self.bounded(UPSTREAM_TIMEOUT_S)
             if left <= 0:
@@ -691,10 +688,28 @@ class Forwarder(Deadline):
             sock = _socket_of(response)
             if sock is not None:
                 sock.settimeout(left)
-            chunk = response.read1(65536)
+            chunk = response.read1(65536 if limit is None else max(1, min(65536, limit - size)))
             if not chunk:
                 return b"".join(chunks)
             chunks.append(chunk)
+            size += len(chunk)
+            if limit is not None and size >= limit:
+                return b"".join(chunks)
+
+    def _error_body(self, error: urllib.error.HTTPError) -> tuple[int, dict] | None:
+        """上游回 HTTP 錯誤的時候讀它的本文（也受期限約束，最多 4096 個 bytes）。到期回 None，呼叫的人回牆鐘的 400。"""
+        try:
+            with contextlib.closing(error):
+                body = self._read(error, limit=4096)
+        except OSError as failure:  # 連線中斷、讀的時候逾時
+            if self.expired():
+                return None
+            body = f"（上游的錯誤本文讀不到：{failure!r}）".encode()
+        if body is None or self.expired():
+            return None
+        return error.code, {
+            "error": {"type": "upstream", "status": error.code, "message": body.decode("utf-8", "replace")[:500]}
+        }
 
     def _send(self, path: str, payload: dict | None) -> tuple[int, object]:
         """送給上游。到期了就回 (0, None)：送出去以前（序列化以後）、收完以後各查一次，回應收到一半到期也是 (0, None)。
@@ -721,7 +736,8 @@ class Forwarder(Deadline):
                     return 0, None
                 return response.status, json.loads(body.decode("utf-8"))
         except urllib.error.HTTPError as error:
-            return error.code, {"error": {"type": "upstream", "status": error.code, "message": _error_text(error)}}
+            answered = self._error_body(error)  # 本文慢慢送的話，到期就回牆鐘的 400，不回過期以後的上游狀態
+            return (0, None) if answered is None else answered
         except OSError as error:  # 連不上、讀的時候逾時
             if self.expired():
                 return 0, None

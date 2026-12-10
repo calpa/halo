@@ -660,11 +660,26 @@ def _stub_upstream() -> http.server.ThreadingHTTPServer:
         def log_message(self, *unused) -> None:
             pass
 
+        def trickle(self, body: bytes, status: int) -> None:  # 回應的本文每 0.05 秒只送一個 byte
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                for byte in body:
+                    self.wfile.write(bytes([byte]))
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:
+                pass  # 我們這邊到期走了
+
         def do_GET(self) -> None:
             if self.path == "/v1/models":
                 self.send_response(404)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+            elif self.path == "/slow-error":  # 錯誤的本文慢慢送（全部送完要 3.6 秒）
+                self.trickle(b'{"error": "not found slowly"}' * 2, status=404)
             else:
                 time.sleep(5)  # 一直不回
 
@@ -704,7 +719,11 @@ def test_the_forwarder_is_bounded_by_the_absolute_wall_clock_and_keeps_the_upstr
         assert time.monotonic() - started < 2.5  # 全部收完要 3.5 秒
         missing = serve_transformers.Forwarder(upstream, "E0", stop_after=None, workers=1)
         assert missing.models()[0] == 404  # 上游的 HTTP 狀態原樣回，不改寫成 502
-        for forwarder in (rushed, trickled, missing):
+        slow_error = serve_transformers.Forwarder(upstream, "E0", stop_after=1.0, workers=1)
+        started = time.monotonic()
+        assert slow_error._send("/slow-error", None) == (0, None)  # 到期就回牆鐘的 400，不回過期以後的 404
+        assert time.monotonic() - started < 2.5
+        for forwarder in (rushed, trickled, missing, slow_error):
             forwarder.pool.shutdown()
     finally:
         server.shutdown()
