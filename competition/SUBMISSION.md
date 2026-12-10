@@ -29,7 +29,7 @@ Headline: task success@1 (the share of episodes that reached the full reward of 
 - Reference arm, base model with a verify-first prompt (E1): reward 1.5110 vs 1.4704; success@1 0.0778 vs 0.0711.
 - GRPO from the base model, hold-out success@1 at the start vs after 10 steps at learning rate 2.5e-6 (E4): 0.153 vs 0.000.
 
-"vs" is without vs with the change; each figure is a mean over the evaluation rounds named in the manifest. Our preregistered gate was 0.055 on mean Halo total reward, so the reward change is inside it. Per-row scores of the main table are in `agent-docs/eval-results/cap2048-scores/`; the success counts behind the headline are in `agent-docs/eval-results/success-counts-20261210.md`.
+"vs" is without vs with the change; each figure is a mean over the evaluation rounds named in the manifest. The gate we set ourselves, a rule registered for E3 before it touched the test set, was 0.055 on mean Halo total reward, so the reward change is inside it. Per-row scores of the main table are in `agent-docs/eval-results/cap2048-scores/`; the success counts behind the headline are in `agent-docs/eval-results/success-counts-20261210.md`.
 
 ## How to reproduce
 
@@ -37,7 +37,7 @@ Headline: task success@1 (the share of episodes that reached the full reward of 
 bash evidencego/eval_in_hopper.sh
 ```
 
-This is `finetune.eval_command`. It serves the model on transformers (the judges' image has no vLLM), runs Halo's evaluation on the 300 test rows and prints the summary. Without a second argument it runs at temperature 0; with a seed as the second argument it runs at temperature 0.7 with that seed. The model is the first argument or `EVAL_MODEL`. In the judges' image it stops generating 22 minutes after it starts and scores unfinished rows at 0.5. Measured there for 300 rows: H200 605 seconds and RTX PRO 6000 639 seconds on commit d90d03beb; RTX PRO 6000 666 seconds on commit 70bedec938 (sdpa).
+This is `finetune.eval_command`. It serves the model on transformers (the judges' image has no vLLM), runs Halo's evaluation on the 300 test rows and prints the summary. Without a second argument it runs at temperature 0; with a seed as the second argument it runs at temperature 0.7 with that seed. The model is the first argument or `EVAL_MODEL`. In the judges' image it stops generating 22 minutes after it starts and scores unfinished rows at 0.5. Measured there for 300 rows on commit 4ecf49f5, the last change to the evaluation code: H200 585 seconds when loading E2b from the Hub by repository name, RTX PRO 6000 653 seconds when loading it from a local path (earlier timings are in the manifest notes).
 
 `run.command` is the same script with the submitted model and the first evaluation seed, `bash evidencego/eval_in_hopper.sh calpaliu/evidencego-e2b-qwen3-4b 20261209`. The environment is new, so the script does not exist at the base commit; the comparison is the untrained base model, which the same command scores when it is called with no model.
 
@@ -47,7 +47,7 @@ To be confirmed by the participant before the final submission; `builds_on` in t
 
 ## Limits
 
-Synthetic office-action sandbox with a 300-row test set; generalization covers held-out templates and name pools only. The gain sits in one family; three families regress to zero success and mean reward is inside our preregistered gate of 0.055. The GRPO attempts did not improve on the SFT model. Only Qwen3-4B-Instruct-2507 was tested, and no general-capability regression check was run. The main table was measured with vLLM 0.32; the judges' image evaluates on a transformers server, which forks from vLLM at near-ties more often when requests are batched. The headline metric was chosen after seeing the results; our preregistered gate was set on mean Halo total reward, which stayed inside it. The declared hardware is H200, and in one hold-out timing run the untrained base model did not finish 300 rows there within the wall clock (1446 seconds against 1440, 6 rows stopped), so a baseline rerun on H200 is likely to have unfinished rows, scored at 0.5, and to come out lower than our table; the submitted model finishes (605 seconds).
+Synthetic office-action sandbox with a 300-row test set; generalization covers held-out templates and name pools only. The gain sits in one family; three families regress to zero success and mean reward is inside the gate of 0.055 that we set ourselves. The GRPO attempts did not improve on the SFT model. Only Qwen3-4B-Instruct-2507 was tested, and no general-capability regression check was run. The main table was measured with vLLM 0.32; the judges' image evaluates on a transformers server, which forks from vLLM at near-ties more often when requests are batched. The headline metric was chosen after seeing the results; the gate of 0.055 that we set ourselves was on mean Halo total reward, which stayed inside it. The declared hardware is H200, and in one hold-out timing run the untrained base model did not finish 300 rows there within the wall clock (1446 seconds against 1440, 6 rows stopped), so a baseline rerun on H200 is likely to have unfinished rows, scored at 0.5, and to come out lower than our table; the submitted model finishes (585 to 605 seconds).
 
 ## Acknowledgment
 
