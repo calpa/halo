@@ -5,7 +5,7 @@
 ## 方法
 
 - 訓練集：`evidencego.generate` 以 seed 20261207 產生 3000 列，只存在記憶體，不寫進 git。
-- 測試集：`evidencego_data/test.jsonl` 的 300 列。
+- 測試集：`test.jsonl` 的 300 列，sha256 `817896827b083fd8329f6d3db1a8734e076deca0559d6b0ce67a1e237f105c89`。
 - 正規化：Unicode NFKC、小寫、標點換成一個空格、連續空白收起來。比較模型看得到的 `prompt`；`answer` 裡的 world、truth、rubric 只做完全重複與名稱、帳號、ID 統計，不把 JSON key 的重複當成文字相似。
 - 近似重複：900000 對全部計算字元 5-gram Jaccard；最長共同子字串（LCS）用 suffix automaton 精確計算。`lcs_ratio_max` 的分母是兩段文字較長者，`lcs_ratio_min` 的分母是較短者。
 

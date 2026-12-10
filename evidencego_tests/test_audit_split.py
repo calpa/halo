@@ -1,5 +1,6 @@
 """切分稽核的正規化、LCS 與完全重複計數。"""
 
+import hashlib
 import json
 import random
 
@@ -64,3 +65,30 @@ def test_audit_judgment_distinguishes_exact_and_near_duplicates():
     near = audit_split.audit([row("train1", "同一個任務一", "left")], [row("test1", "同一個任務二", "right")])
     assert near["judgment"]["level"] == "review"
     assert "超過 0.5" in near["judgment"]["summary"]
+
+
+def test_main_records_the_digest_of_the_test_file(tmp_path):
+    test_file = tmp_path / "test.jsonl"
+    rows = [row(f"ego-n-test{index:04d}", f"pay invoice {index}") for index in range(3)]
+    test_file.write_text("".join(json.dumps(item, ensure_ascii=False) + "\n" for item in rows), encoding="utf-8")
+
+    code = audit_split.main(
+        [
+            "--train-n",
+            "10",
+            "--test",
+            str(test_file),
+            "--json-out",
+            str(tmp_path / "audit.json"),
+            "--markdown-out",
+            str(tmp_path / "audit.md"),
+        ]
+    )
+
+    digest = hashlib.sha256(test_file.read_bytes()).hexdigest()
+    result = json.loads((tmp_path / "audit.json").read_text(encoding="utf-8"))
+    assert code == 0
+    assert result["input"]["test_sha256"] == digest
+    assert result["input"]["test_name"] == "test.jsonl"
+    report = (tmp_path / "audit.md").read_text(encoding="utf-8")
+    assert f"- 測試集：`test.jsonl` 的 3 列，sha256 `{digest}`。" in report

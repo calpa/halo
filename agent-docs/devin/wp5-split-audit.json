@@ -3,7 +3,9 @@
     "train_rows": 3000,
     "train_seed": 20261207,
     "test_rows": 300,
-    "test_path": "evidencego_data/test.jsonl"
+    "test_path": "/tmp/evidencego-audit/test.jsonl",
+    "test_name": "test.jsonl",
+    "test_sha256": "817896827b083fd8329f6d3db1a8734e076deca0559d6b0ce67a1e237f105c89"
   },
   "method": {
     "normalized_fields": [

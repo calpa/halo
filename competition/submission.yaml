@@ -181,7 +181,7 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: ["agent-docs/eval-results/cap2048-scores/", "agent-docs/eval-results/success-counts-20261210.md", "agent-docs/itsuki-e3-e4-negative-result-20261210.md"]       # paths with logs, traces or profiles
+artifacts: ["agent-docs/eval-results/cap2048-scores/", "agent-docs/eval-results/success-counts-20261210.md", "agent-docs/itsuki-e3-e4-negative-result-20261210.md", "agent-docs/devin/wp5-split-audit.md"]       # paths with logs, traces or profiles
 agents:             # coding agents used: - {name: "Claude Code", model: "..."}
   - {name: "omp", model: "zai/glm-5.4"}
   - {name: "Devin CLI", model: "SWE-2.1 High"}

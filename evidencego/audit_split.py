@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import heapq
 import json
 import re
@@ -413,6 +414,14 @@ def ratio(value: float) -> str:
     return f"{value:.4f}"
 
 
+def test_source_line(source: dict[str, Any]) -> str:
+    """報告的方法段裡講測試集的那一行：檔名，以及內容的 sha256（有的話）。"""
+    name = source.get("test_name") or Path(source["test_path"]).name
+    line = f"- 測試集：`{name}` 的 {source['test_rows']} 列"
+    digest = source.get("test_sha256")
+    return f"{line}，sha256 `{digest}`。" if digest else f"{line}。"
+
+
 def markdown_report(audit: dict[str, Any]) -> str:
     similarity = audit["prompt_similarity"]
     exact = audit["exact_duplicates"]
@@ -427,7 +436,7 @@ def markdown_report(audit: dict[str, Any]) -> str:
         "## 方法",
         "",
         f"- 訓練集：`evidencego.generate` 以 seed {audit['input']['train_seed']} 產生 {audit['input']['train_rows']} 列，只存在記憶體，不寫進 git。",
-        f"- 測試集：`{audit['input']['test_path']}` 的 {audit['input']['test_rows']} 列。",
+        test_source_line(audit["input"]),
         "- 正規化：Unicode NFKC、小寫、標點換成一個空格、連續空白收起來。比較模型看得到的 `prompt`；`answer` 裡的 world、truth、rubric 只做完全重複與名稱、帳號、ID 統計，不把 JSON key 的重複當成文字相似。",
         f"- 近似重複：{similarity['pair_count']} 對全部計算字元 {similarity['ngram_size']}-gram Jaccard；最長共同子字串（LCS）用 suffix automaton 精確計算。`lcs_ratio_max` 的分母是兩段文字較長者，`lcs_ratio_min` 的分母是較短者。",
         "",
@@ -617,6 +626,8 @@ def main(argv: list[str] | None = None) -> int:
     test_rows = list(scenario.iter_rows(str(test_path)))
     result = audit(train_rows, test_rows, ngram_size=args.ngram, top_count=args.top, test_path=test_path)
     result["input"]["train_seed"] = args.train_seed
+    result["input"]["test_name"] = test_path.name
+    result["input"]["test_sha256"] = hashlib.sha256(test_path.read_bytes()).hexdigest()
     result["input"]["test_path"] = str(test_path)
 
     json_path = Path(args.json_out)
