@@ -702,7 +702,9 @@ class Forwarder(Deadline):
         try:
             with contextlib.closing(error):
                 body = self._read(error, limit=4096)
-        except OSError as failure:  # 連線中斷、讀的時候逾時
+        except (
+            Exception
+        ) as failure:  # 連線中斷、讀的時候逾時、本文被截斷（IncompleteRead）都要接：/v1/models 那一條沒有人接例外
             if self.expired():
                 return None
             body = f"（上游的錯誤本文讀不到：{failure!r}）".encode()
@@ -743,8 +745,10 @@ class Forwarder(Deadline):
             if self.expired():
                 return 0, None
             return 502, {"error": {"type": "upstream", "message": f"上游連不上：{error!r}"[:200]}}
-        except ValueError as error:
-            return 502, {"error": {"type": "upstream", "message": f"上游回的不是 JSON：{error!r}"[:200]}}
+        except (
+            Exception
+        ) as error:  # 回的不是 JSON、狀態列壞掉、本文被截斷：任何沒料到的錯都回結構化的 502（/v1/models 沒有人接例外）
+            return 502, {"error": {"type": "upstream", "message": f"上游的回應讀不了：{error!r}"[:200]}}
 
     def handle(self, body: dict) -> tuple[int, dict]:
         problem = sampling_problem(body)

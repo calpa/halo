@@ -690,6 +690,18 @@ def _stub_upstream() -> http.server.ThreadingHTTPServer:
                 self.end_headers()
             elif self.path == "/slow-error":  # 錯誤的本文慢慢送（全部送完要 3.6 秒）
                 self.trickle(b'{"error": "not found slowly"}' * 2, status=404)
+            elif self.path == "/truncated-error":  # 錯誤的本文被截斷：Content-Length 說 100 個 bytes，只送 10 個就關
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b"0123456789")
+                self.wfile.flush()
+                self.close_connection = True
+            elif self.path == "/garbage":  # 不是 HTTP 的回應：狀態列壞掉
+                self.wfile.write(b"not-http\r\n\r\n")
+                self.wfile.flush()
+                self.close_connection = True
             else:
                 time.sleep(5)  # 一直不回
 
@@ -733,7 +745,14 @@ def test_the_forwarder_is_bounded_by_the_absolute_wall_clock_and_keeps_the_upstr
         started = time.monotonic()
         assert slow_error._send("/slow-error", None) == (0, None)  # 到期就回牆鐘的 400，不回過期以後的 404
         assert time.monotonic() - started < 2.5
-        for forwarder in (rushed, trickled, missing, slow_error):
+        truncated = serve_transformers.Forwarder(upstream, "E0", stop_after=None, workers=1)
+        answered = truncated._send(
+            "/truncated-error", None
+        )  # 錯誤的本文被截斷：不丟例外，上游的狀態照樣回（miku 的審查）
+        assert answered[0] == 404 and answered[1]["error"]["type"] == "upstream"
+        garbage = truncated._send("/garbage", None)  # 不是 HTTP 的回應：結構化的 502，不是例外
+        assert garbage[0] == 502 and garbage[1]["error"]["type"] == "upstream"
+        for forwarder in (rushed, trickled, missing, slow_error, truncated):
             forwarder.pool.shutdown()
     finally:
         server.shutdown()
