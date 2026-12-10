@@ -17,6 +17,7 @@
 #   EVAL_WORKERS / EVAL_BATCH / EVAL_SLOTS  沒給就照啟動時的顯示記憶體算（伺服器把選到的值印出來、寫進 limits.json）。
 #   EVAL_OUT        輸出目錄的根；每一輪開一個唯一的子目錄（run-時間-亂數）。沒給就用系統暫存（$TMPDIR，沒有就是 /tmp）。
 #                   不退到 repo 底下（規則：輸出要在 repo 以外）；兩個都不能寫才退出 1。
+#   EVAL_HARD_AFTER_S / EVAL_TERM_GRACE_S  硬殺在啟動以後滿幾秒（預設牆鐘加 300）、TERM 以後再等幾秒就 KILL（預設 10）；給測試縮短用。
 # stdout 的第一行是給評審看的（幾列沒跑完、原因是什麼），接著是 halo 載自哪裡、總結的 JSON；評測自己的輸出都在那一輪
 # 目錄的 run.log。沒跑完的列不算失敗：退出碼是 0。評測自己沒跑完（非 0 退出）才退出 1。
 set -euo pipefail
@@ -134,18 +135,30 @@ PREFIX=e0
 [ "$ARM" = E0 ] || PREFIX="e${ARM:1:1}"
 STATUS=0
 # 硬殺的外層上限：牆鐘加 5 分鐘。不用 timeout 指令（評審的環境不一定有，macOS 就沒有），自己看時鐘。
+# 評測放在它自己的 process group 裡（set -m 只在啟動它的時候開）：硬殺的時候連它底下的 python 一起，先 TERM、
+# 寬限（EVAL_TERM_GRACE_S，預設 10 秒）過了還活著就 KILL。
+# wait 一定要擋：set -e 之下，被殺的評測回 143 會讓這一支腳本直接跳出，走不到下面印 run.log 的尾巴。
+set -m
 bash evidencego/eval_e0_e1.sh --model "$MODEL" "${ARM_ARGS[@]+"${ARM_ARGS[@]}"}" \
   --only base --seeds "$SEED" "${TEMPERATURE_ARGS[@]+"${TEMPERATURE_ARGS[@]}"}" --max-tokens 2048 \
-  --max-workers "$WORKERS" --num-examples "$ROWS" --vllm "$BASE" --out "$RUN" "${DATA_ARGS[@]+"${DATA_ARGS[@]}"}" &
+  --max-workers "$WORKERS" --num-examples "$ROWS" --vllm "$BASE" --out "$RUN" "${DATA_ARGS[@]+"${DATA_ARGS[@]}"}" \
+  < /dev/null &
 EVAL_PID=$!
-HARD_AT=$((START + BUDGET_S + 300))
+set +m
+HARD_AT=$((START + ${EVAL_HARD_AFTER_S:-$((BUDGET_S + 300))}))
 while kill -0 "$EVAL_PID" 2>/dev/null && [ "$(date +%s)" -lt "$HARD_AT" ]; do
   sleep 2
 done
 if kill -0 "$EVAL_PID" 2>/dev/null; then
-  pkill -P "$EVAL_PID" 2>/dev/null || true
-  kill "$EVAL_PID" 2>/dev/null || true
-  wait "$EVAL_PID" 2>/dev/null
+  TERM_GRACE="${EVAL_TERM_GRACE_S:-10}"
+  echo "[judge] 啟動 $(( $(date +%s) - START )) 秒評測還沒停（上限 $((HARD_AT - START)) 秒）：整個 process group 先 TERM，${TERM_GRACE} 秒以後 KILL"
+  kill -TERM -- "-$EVAL_PID" 2>/dev/null || kill -TERM "$EVAL_PID" 2>/dev/null || true
+  TERM_UNTIL=$(( $(date +%s) + TERM_GRACE ))
+  while kill -0 "$EVAL_PID" 2>/dev/null && [ "$(date +%s)" -lt "$TERM_UNTIL" ]; do
+    sleep 1
+  done
+  kill -KILL -- "-$EVAL_PID" 2>/dev/null || true   # 不理 TERM 的（評測底下的子行程）在這裡走
+  wait "$EVAL_PID" 2>/dev/null || true
   STATUS=124
 else
   wait "$EVAL_PID" || STATUS=$?

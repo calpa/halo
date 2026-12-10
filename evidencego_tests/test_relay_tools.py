@@ -598,6 +598,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 printf '%s\n' "$all_args" > "$out/eval-args.txt"
+if [ "${FAKE_EVAL_HANG:-}" = 1 ]; then   # 像卡住的評測：兩個不會自己結束的子行程，自己卡在 wait（試硬殺那一條）
+  sleep 60 & sleep 60 &
+  jobs -p > "$out/hung-pids.txt"
+  wait
+fi
 stem="$out/e0-$([ "$temperature" = 0 ] && echo "t0-$seed" || echo "$seed")"
 printf '%s\n' '{"rollout": {"max_tokens": 2048, "temperature": '"$temperature"', "top_p": 0.95, "top_k": -1, "min_p": 0.0, "repetition_penalty": 1.0}}' \
   '{"id": "a", "group": "normal", "reward": 2.0, "success": true}' \
@@ -726,3 +731,32 @@ def test_eval_in_hopper_writes_outside_the_repo_when_eval_out_is_not_set(tmp_pat
     log = (run / "run.log").read_text(encoding="utf-8")
     assert "系統暫存" in log and "repo 底下" not in log
     assert (run / "summary.txt").is_file() and str(run) in done.stdout  # 摘要的最後一行告訴評審輸出在哪裡
+
+
+def _is_running(pid: int) -> bool:
+    """這個 pid 還在跑嗎：看 ps 的狀態，殭屍（Z）算已經走了；沒有 ps 的時候退回 os.kill(pid, 0)。"""
+    try:
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=10
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    return bool(state) and not state.startswith("Z")
+
+
+def test_eval_in_hopper_hard_kills_a_hung_eval_together_with_its_children(tmp_path: Path) -> None:
+    # 外層的上限過了評測還沒停：整個 process group 先 TERM、寬限以後 KILL，退出碼 124 走「評測自己沒跑完」那一條。
+    # 1808a838 這一條的 wait 沒有擋：set -e 之下被殺的評測回 143，腳本直接跳出，評審看不到 run.log 的尾巴（Sol 的審查）
+    started = time.monotonic()
+    done = _dry_run(tmp_path, "hung", FAKE_EVAL_HANG="1", EVAL_HARD_AFTER_S="3", EVAL_TERM_GRACE_S="1")
+    elapsed = time.monotonic() - started
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "退出碼 124" in done.stdout and "run.log 的最後 30 行" in done.stdout
+    assert elapsed < 30  # 3 秒的上限加 1 秒的寬限，加上啟動跟輪詢的零頭；不是等到 120 秒的牆鐘
+    (pids,) = list((tmp_path / "hung-out").glob("run-*/hung-pids.txt"))
+    children = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
+    assert len(children) == 2 and not any(_is_running(pid) for pid in children)  # 評測底下的子行程一起走了
