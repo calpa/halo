@@ -93,7 +93,7 @@
 
 ## 20261210 的狀況（優香）
 
-`competition/submission.yaml` 跟 `competition/SUBMISSION.md` 已經照「E2b 受評、原始模型當對照」填好（miku 決定，站長還要確認）；`final_review` 仍是 `false`。`result` 的 headline 是 task success@1，0.0778 對 0.1356（三個評測 seed 各一輪；miku 看過結果以後定的，事先登記的門檻是定在 Halo 總獎勵上，1.5109 對 1.5175 在 `points` 裡，limitations 有寫）；`points` 有 14 個：逐 seed 的獎勵、success@1、溫度 0 那一輪、逐家族的 success@1、E1 這個參考 arm，跟 E4 的留出集。數字是優香從逐列分數檔重算的（`agent-docs/eval-results/cap2048-scores/`，九個檔各 300 列），跟 `agent-docs/itsuki-e3-e4-negative-result-20261210.md` 的正式表一致；寫進 manifest 的是四位小數，沒有往有利的方向捨入。
+`competition/submission.yaml` 跟 `competition/SUBMISSION.md` 已經照「E2b 受評、原始模型當對照」填好（miku 決定，站長還要確認）；`final_review` 仍是 `false`。`result` 的 headline 是 task success@1，0.0778 對 0.1356（三個評測 seed 各一輪；miku 看過結果以後定的，事先登記的門檻是定在 Halo 總獎勵上，1.5110 對 1.5175 在 `points` 裡，limitations 有寫）；`points` 有 14 個：逐 seed 的獎勵、success@1、溫度 0 那一輪、逐家族的 success@1、E1 這個參考 arm，跟 E4 的留出集。數字是優香從逐列分數檔重算的（`agent-docs/eval-results/cap2048-scores/`，九個檔各 300 列），跟 `agent-docs/itsuki-e3-e4-negative-result-20261210.md` 的正式表一致；寫進 manifest 的是四位小數，沒有往有利的方向捨入（E0 的平均是 1.510964，寫 1.5110；先用四位小數的逐 seed 值再平均會得到 1.5109，那是不對的）。成功局數的來源檔是 `agent-docs/eval-results/success-counts-20261210.md`（`success_counts.py` 印出來的）。notes 跟 limitations 也寫明了：宣告的硬體是 H200，原始模型在 H200 上 300 列跑不完（1446 秒對 1440 秒的牆鐘、6 列被停下），評審重跑基線會有沒跑完的列、量到的基線會比我們表上的低；交的 E2b 不受影響。那支 E0 計時的四個數（1446 秒、6 列、1.615、0.143）的 job 結果還要放進 kb 的 writeup-sources。
 
 還缺的，照先後：
 

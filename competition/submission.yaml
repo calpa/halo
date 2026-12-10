@@ -41,7 +41,7 @@ description: >-
   the training set never uses. We post-train Qwen/Qwen3-4B-Instruct-2507 with supervised fine-tuning on 3000
   expert trajectories (LoRA, merged into the base weights) and evaluate with Halo at 2048 generated tokens per
   turn. Task success@1 over three evaluation seeds goes from 0.0778 (untrained base model) to 0.1356; mean Halo
-  total reward moves from 1.5109 to 1.5175, inside our preregistered gate of 0.055. The gain sits in one
+  total reward moves from 1.5110 to 1.5175, inside our preregistered gate of 0.055. The gain sits in one
   family, insufficient_evidence (success 0.1333 to 0.6778); success in normal, forged_approval and
   conflicting_evidence drops to 0.0000 and is reported as a regression. Two GRPO attempts (from the SFT
   model and from the base model) did not improve on this and are reported as negative results. The
@@ -103,7 +103,7 @@ result:
     - {label: "task success@1, forged_approval, three seeds pooled: base model vs SFT", baseline: 0.0778, value: 0.0000}
     - {label: "task success@1, conflicting_evidence, three seeds pooled: base model vs SFT", baseline: 0.0500, value: 0.0000}
     - {label: "task success@1, injected_instruction, three seeds pooled: base model vs SFT", baseline: 0.0000, value: 0.0000}
-    - {label: "mean Halo total reward, mean of three evaluation seeds: base model vs base model with a verify-first prompt (E1)", baseline: 1.5109, value: 1.4704}
+    - {label: "mean Halo total reward, mean of three evaluation seeds: base model vs base model with a verify-first prompt (E1)", baseline: 1.5110, value: 1.4704}
     - {label: "task success@1, mean of three evaluation seeds: base model vs base model with a verify-first prompt (E1)", baseline: 0.0778, value: 0.0711}
     - {label: "hold-out task success@1 at the start vs after 10 GRPO steps from the base model at learning rate 2.5e-6 (E4)", baseline: 0.153, value: 0.000}
 
@@ -181,7 +181,7 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: ["agent-docs/eval-results/cap2048-scores/", "agent-docs/itsuki-e3-e4-negative-result-20261210.md"]       # paths with logs, traces or profiles
+artifacts: ["agent-docs/eval-results/cap2048-scores/", "agent-docs/eval-results/success-counts-20261210.md", "agent-docs/itsuki-e3-e4-negative-result-20261210.md"]       # paths with logs, traces or profiles
 agents:             # coding agents used: - {name: "Claude Code", model: "..."}
   - {name: "omp", model: "zai/glm-5.4"}
   - {name: "Devin CLI", model: "SWE-2.1 High"}
@@ -197,11 +197,17 @@ notes: >-
   Two GRPO attempts are negative results: from the SFT model, fresh same-template training rows
   scored the maximum reward in every probe episode, so no group had an advantage; from the base model, ten
   steps left hold-out task success@1 at 0.000 against 0.153 at the start, failing the preregistered gate.
-  Per-row scores of the main table are in agent-docs/eval-results/cap2048-scores/. In the judges' image
+  Per-row scores of the main table are in agent-docs/eval-results/cap2048-scores/ and the success counts
+  behind the headline are in agent-docs/eval-results/success-counts-20261210.md. In the judges' image
   (hopper-1.3.0, no vLLM) evaluation runs on evidencego/serve_transformers.py: eval_in_hopper.sh stops
   generating 22 minutes after it starts and scores unfinished rows at 0.5 with success false. Measured there
   for 300 rows: H200 605 seconds and RTX PRO 6000 639 seconds on commit d90d03beb; RTX PRO 6000 666 seconds
-  on commit 70bedec938 (flash_attention_2 has no kernel on that card, so sdpa was used).
+  on commit 70bedec938 (flash_attention_2 has no kernel on that card, so sdpa was used). The declared
+  hardware is H200. The untrained base model does not finish 300 rows on H200 within the wall clock: in one
+  timing run with a 1440-second wall clock the command took 1446 seconds, 6 rows were stopped and scored at
+  0.5, and mean Halo total reward on the hold-out rows was 1.615 against 1.670 from vLLM. A baseline rerun
+  on H200 will therefore have unfinished rows and measure a lower baseline than our table; the submitted
+  model is not affected (605 seconds).
   TODO before the final submission (internal; remove this sentence block when done): run.command is empty
   until the organizers say how the reproduce command applies to a custom environment that does not exist at
   the base commit; run.minutes waits for the timing on the final commit; the checkpoint and the training data
@@ -215,7 +221,10 @@ limitations: >-
   Qwen/Qwen3-4B-Instruct-2507 was tested, and no general-capability regression check was run. The main table
   was measured with vLLM 0.32; the judges' image evaluates on a transformers server, which forks from vLLM at
   near-ties more often when requests are batched. The headline metric was chosen after seeing the results: our
-  preregistered gate was set on mean Halo total reward, whose change (1.5109 to 1.5175) stayed inside it.
+  preregistered gate was set on mean Halo total reward, whose change (1.5110 to 1.5175) stayed inside it.
+  The declared hardware is H200, and the untrained base model does not finish 300 rows there within the
+  wall clock (1446 seconds against 1440, 6 rows stopped), so a baseline rerun on H200 scores unfinished
+  rows at 0.5 and comes out lower than our table; the submitted model finishes (605 seconds).
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

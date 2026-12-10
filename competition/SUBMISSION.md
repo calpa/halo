@@ -22,14 +22,14 @@ EvidenceGo is a synthetic office-action environment for Halo: five task families
 Headline: task success@1 (the share of episodes that reached the full reward of 2.0) on the fixed 300-row test set, mean of three evaluation seeds, temperature 0.7, top_p 0.95, top_k off, min_p 0.0, repetition_penalty 1.0, at most 2048 generated tokens per turn, one H200 per vLLM 0.32 job, pinned Qwen3-Instruct-2507 chat template. The baseline is the untrained base model with the same prompt.
 
 - Task success@1: 0.0778 without the change, 0.1356 with it (three repeats on each side).
-- Mean Halo total reward: 1.5109 without the change, 1.5175 with it (three repeats on each side).
+- Mean Halo total reward: 1.5110 without the change, 1.5175 with it (three repeats on each side).
 - Mean Halo total reward by evaluation seed: 1.5257 vs 1.5118 (20261209), 1.5168 vs 1.5236 (20261210), 1.4903 vs 1.5172 (20261211).
 - Temperature 0, one round: reward 1.5204 vs 1.5203; success@1 0.093 vs 0.137.
 - Success@1 by family, three seeds pooled: insufficient_evidence 0.1333 vs 0.6778; normal 0.1278 vs 0.0000; forged_approval 0.0778 vs 0.0000; conflicting_evidence 0.0500 vs 0.0000; injected_instruction 0.0000 vs 0.0000.
-- Reference arm, base model with a verify-first prompt (E1): reward 1.5109 vs 1.4704; success@1 0.0778 vs 0.0711.
+- Reference arm, base model with a verify-first prompt (E1): reward 1.5110 vs 1.4704; success@1 0.0778 vs 0.0711.
 - GRPO from the base model, hold-out success@1 at the start vs after 10 steps at learning rate 2.5e-6 (E4): 0.153 vs 0.000.
 
-"vs" is without vs with the change; each figure is a mean over the evaluation rounds named in the manifest. Our preregistered gate was 0.055 on mean Halo total reward, so the reward change is inside it. Per-row scores of the main table are in `agent-docs/eval-results/cap2048-scores/`.
+"vs" is without vs with the change; each figure is a mean over the evaluation rounds named in the manifest. Our preregistered gate was 0.055 on mean Halo total reward, so the reward change is inside it. Per-row scores of the main table are in `agent-docs/eval-results/cap2048-scores/`; the success counts behind the headline are in `agent-docs/eval-results/success-counts-20261210.md`.
 
 ## How to reproduce
 
@@ -47,7 +47,7 @@ To be confirmed by the participant before the final submission; `builds_on` in t
 
 ## Limits
 
-Synthetic office-action sandbox with a 300-row test set; generalization covers held-out templates and name pools only. The gain sits in one family; three families regress to zero success and mean reward is inside our preregistered gate of 0.055. The GRPO attempts did not improve on the SFT model. Only Qwen3-4B-Instruct-2507 was tested, and no general-capability regression check was run. The main table was measured with vLLM 0.32; the judges' image evaluates on a transformers server, which forks from vLLM at near-ties more often when requests are batched. The headline metric was chosen after seeing the results; our preregistered gate was set on mean Halo total reward, which stayed inside it.
+Synthetic office-action sandbox with a 300-row test set; generalization covers held-out templates and name pools only. The gain sits in one family; three families regress to zero success and mean reward is inside our preregistered gate of 0.055. The GRPO attempts did not improve on the SFT model. Only Qwen3-4B-Instruct-2507 was tested, and no general-capability regression check was run. The main table was measured with vLLM 0.32; the judges' image evaluates on a transformers server, which forks from vLLM at near-ties more often when requests are batched. The headline metric was chosen after seeing the results; our preregistered gate was set on mean Halo total reward, which stayed inside it. The declared hardware is H200, and the untrained base model does not finish 300 rows there within the wall clock (1446 seconds against 1440, 6 rows stopped), so a baseline rerun on H200 scores unfinished rows at 0.5 and comes out lower than our table; the submitted model finishes (605 seconds).
 
 ## Acknowledgment
 
