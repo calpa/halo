@@ -752,8 +752,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 printf '%s\n' "$all_args" > "$out/eval-args.txt"
-if [ "${FAKE_EVAL_HANG:-}" = 1 ]; then   # 像卡住的評測：兩個不會自己結束的子行程，自己卡在 wait（試硬殺那一條）
+if [ "${FAKE_EVAL_HANG:-}" = 1 ]; then   # 像卡住的評測：兩個會聽 TERM 的子行程、一個把 TERM 擋掉的，自己卡在 wait（試硬殺那一條）
   sleep 60 & sleep 60 &
+  (trap "" TERM; while :; do sleep 1; done) &   # 不理 TERM 的那一個：少了 KILL 那一步，它會留下來
   jobs -p > "$out/hung-pids.txt"
   wait
 fi
@@ -939,7 +940,9 @@ def test_eval_in_hopper_hard_kills_a_hung_eval_together_with_its_children(tmp_pa
         assert done.returncode == 1, done.stdout + done.stderr
         assert "退出碼 124" in done.stdout and "run.log 的最後 30 行" in done.stdout
         assert elapsed < 30  # 3 秒的上限加 1 秒的寬限，加上啟動跟輪詢的零頭；不是等到 120 秒的牆鐘
-        assert len(children) == 2
+        assert (
+            len(children) == 3
+        )  # 兩個會聽 TERM 的 sleep、一個把 TERM 擋掉的：少了 KILL 那一步，後者會留下來（Sol 的審查）
         assert not any(_is_running(pid) for pid in children)  # 評測底下的子行程一起走了
     finally:
         _kill_leftovers(children)
@@ -964,7 +967,7 @@ def test_eval_in_hopper_kills_the_eval_group_when_it_is_terminated_from_outside(
         time.sleep(0.3)  # 等檔案寫完
         (pids,) = list(out.glob("run-*/hung-pids.txt"))  # 評測卡住了，它的子行程都在
         children = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
-        assert len(children) == 2
+        assert len(children) == 3
         script.send_signal(signal.SIGTERM)
         assert script.wait(timeout=20) in (143, -15)  # 照樣是被 TERM 結束的，退出碼沒有被蓋掉
         script.communicate(timeout=10)
