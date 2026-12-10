@@ -211,9 +211,11 @@ notes: >-
   1440-second wall clock on H200, the untrained base model did not finish 300 hold-out rows at temperature 0:
   the command took 1446 seconds and 6 rows were stopped; counting those 6 rows as 0 gives a mean Halo total
   reward of 1.6151, and scoring them at 0.5, as the submitted script does, gives 1.625, against 1.670 from
-  vLLM. The declared hardware is H200, so a baseline rerun there is likely to have
-  unfinished rows and to come out lower than our table; the submitted model is not affected (585 to 605 seconds
-  at temperature 0; 634 seconds with a seed).
+  vLLM. run.command with no model, which is how the same script scores the untrained base model, ran once
+  with no credentials on H200 on commit 0b4b9d37 at temperature 0 with the script's 1320-second wall clock: 13
+  of 300 rows were stopped and scored at 0.5, which gives a mean Halo total reward of 1.448 and task success@1
+  of 0.0733 (the 287 finished rows alone: 1.491), against 1.5110 and 0.0778 from vLLM at temperature 0.7; the
+  submitted model is not affected (585 to 605 seconds at temperature 0; 634 seconds with a seed).
   run.command is the same script with the submitted model and the first evaluation seed. The environment is new,
   so the script does not exist at the base commit; the comparison is the untrained base model, which the same
   script scores when it is called with no model. finetune.eval_command takes the model as its first argument and
@@ -239,10 +241,10 @@ limitations: >-
   near-ties more often when requests are batched. The headline metric was chosen after seeing the results: the
   gate we set ourselves, a rule registered for E3 before it touched the test set, was on mean Halo total
   reward, whose change (1.5110 to 1.5175) stayed inside it.
-  The declared hardware is H200, and in one hold-out timing run the untrained base model did not finish
-  300 rows there within the wall clock (1446 seconds against 1440, 6 rows stopped), so a baseline rerun on
-  H200 is likely to have unfinished rows, scored at 0.5, and to come out lower than our table; the
-  submitted model finishes (585 to 605 seconds at temperature 0, 634 with a seed).
+  The declared hardware is H200. There the same command with no model, which scores the untrained base model
+  at temperature 0, left 13 of 300 rows unfinished at the script's wall clock; scored at 0.5 that gives task
+  success@1 0.0733 and mean Halo total reward 1.448, against 0.0778 and 1.5110 from vLLM at temperature 0.7;
+  the submitted model finishes (585 to 605 seconds at temperature 0, 634 with a seed).
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

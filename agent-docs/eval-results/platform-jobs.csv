@@ -210,3 +210,5 @@ created_hkt,name,job_id,flavor,status,seconds,how,total_seconds,whole_minutes,us
 2026-12-11 05:25,anon-run-diagnostic,6b1b18b61d2c2e31c0b29e82,h200,COMPLETED,36,recorded,40,1,0.05000,0.08333
 2026-12-11 05:35,rebuild-test-check,6b1b1b0f1d2c2e31c0b2ac65,cpu-basic,COMPLETED,23,recorded,33,1,0.00000,0.00000
 2026-12-11 05:45,anon-final-6b156345,6b1b1d957e960a4a6334bd96,h200,COMPLETED,640,recorded,644,11,0.88889,0.91667
+2026-12-11 06:22,extra-a-base-noargs,6b1b262c1d2c2e31c0b2e3cd,h200,COMPLETED,1328,recorded,1332,23,1.84444,1.91667
+2026-12-11 06:22,extra-d-tests-in-image,6b1b262f7e960a4a6334e8f4,h200,COMPLETED,74,recorded,85,2,0.10278,0.16667
