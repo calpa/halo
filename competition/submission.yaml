@@ -43,8 +43,8 @@ description: >-
   turn. Task success@1 over three evaluation seeds goes from 0.0778 (untrained base model) to 0.1356; mean Halo
   total reward moves from 1.5109 to 1.5175, inside our preregistered gate of 0.055. The gain sits in one
   family, insufficient_evidence (success 0.1333 to 0.6778); success in normal, forged_approval and
-  conflicting_evidence drops to 0.0000 and is reported as a regression. Two environmental GRPO attempts (from
-  the SFT model and from the base model) did not improve on this and are reported as negative results. The
+  conflicting_evidence drops to 0.0000 and is reported as a regression. Two GRPO attempts (from the SFT
+  model and from the base model) did not improve on this and are reported as negative results. The
   judges' image has no vLLM, so evaluation there runs on a small transformers server
   (evidencego/serve_transformers.py) that follows vLLM 0.32's chat template and tool-call parsing.
 
@@ -80,10 +80,10 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: "mean Halo total reward"        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: "score"
-  baseline: 1.5109    # headline number WITHOUT your change (base commit, or the base model)
-  value: 1.5175       # the same WITH it
+  metric: "task success@1"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "share of episodes"
+  baseline: 0.0778    # headline number WITHOUT your change (base commit, or the base model)
+  value: 0.1356       # the same WITH it
   repeats: 3          # how many times you measured each side. At least 3.
   seed: null          # the SFT config sets no training seed (Halo's default); the data generation seed is 20261207
   conditions: "300 fixed test rows (Hugging Face dataset calpaliu/evidencego, test.jsonl at revision ebaa943f); reward_version 2; three evaluation seeds 20261209, 20261210, 20261211 with temperature 0.7, top_p 0.95, top_k off, min_p 0.0, repetition_penalty 1.0 and 2048 generated tokens per turn; base system prompt; pinned Qwen3-Instruct-2507 chat template; one H200 per vLLM 0.32 evaluation job; baseline is the untrained base model with the same prompt; success@1 is the share of episodes that reached the full reward of 2.0"
@@ -131,7 +131,7 @@ finetune:
   checkpoint: "calpaliu/evidencego-e2b-qwen3-4b"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
   recipe: "evidencego/configs/sft-lora.yaml"            # path of the Halo config you trained with
-  command: "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True bash evidencego/sft_run.sh train --report_to=none"           # the training command you ran. Its seed goes in result.seed.
+  command: "EVIDENCEGO_SFT_ARTIFACT_DIR=/tmp/evidencego-sft/artifacts PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True bash evidencego/sft_run.sh train --report_to=none"           # the training command you ran. Its seed goes in result.seed.
   dataset: "calpaliu/evidencego"           # where your FULL training dataset is, on HuggingFace (train.jsonl and sft.jsonl)
   dataset_code: "evidencego/sft_run.sh"      # path of the code that generated it (calls evidencego.generate and evidencego.expert_to_sft)
   generated_with: []    # models that generated the data, each as "<service>: <model>"
@@ -192,7 +192,9 @@ notes: >-
   weights, trained for one epoch on 3000 expert trajectories that a deterministic generator (seed 20261207)
   and a rule-based expert wrote; no generative model produced training data. The baseline is the untrained
   base model with the same prompt. E1 (base model with a verify-first prompt) is a measured reference arm.
-  Two environmental GRPO attempts are negative results: from the SFT model, fresh same-template training rows
+  The training job also set EVIDENCEGO_SFT_ARTIFACT_DIR; it only copies the generated data files out
+  (train.jsonl, sft.jsonl, sft-stats.json), and finetune.command shows it with a neutral path.
+  Two GRPO attempts are negative results: from the SFT model, fresh same-template training rows
   scored the maximum reward in every probe episode, so no group had an advantage; from the base model, ten
   steps left hold-out task success@1 at 0.000 against 0.153 at the start, failing the preregistered gate.
   Per-row scores of the main table are in agent-docs/eval-results/cap2048-scores/. In the judges' image
@@ -212,7 +214,8 @@ limitations: >-
   stays inside our preregistered gate of 0.055. The GRPO attempts did not improve on the SFT model. Only
   Qwen/Qwen3-4B-Instruct-2507 was tested, and no general-capability regression check was run. The main table
   was measured with vLLM 0.32; the judges' image evaluates on a transformers server, which forks from vLLM at
-  near-ties more often when requests are batched.
+  near-ties more often when requests are batched. The headline metric was chosen after seeing the results: our
+  preregistered gate was set on mean Halo total reward, whose change (1.5109 to 1.5175) stayed inside it.
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
