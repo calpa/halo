@@ -11,6 +11,6 @@ Start with the guides below, or jump to [Training Methods](training-methods/READ
 - [Choosing a method](../human-docs/choosing-a-method.md): match the data you have to a trainer.
 - [Configuration Reference](reference/configuration-reference.md): the YAML parser, CLI overrides, every field and environment variable.
 
-Competition working notes: [EvidenceGo deliverables checklist](deliverables-checklist.md), [EvidenceGo writeup outline](writeup-outline.md), [itsuki's Hugging Face Jobs runbook](itsuki-hf-jobs-smoke.md), [Devin working notes](devin/README.md).
+Competition working notes: [EvidenceGo deliverables checklist](deliverables-checklist.md), [EvidenceGo writeup outline](writeup-outline.md), [Hugging Face Jobs runbook](hf-jobs-runbook.md), [Devin working notes](devin/README.md).
 
 [GPU Training Theory](reference/gpu-training-theory.md) is a lecture on the limits a training step hits on one GPU and across many, with the measurements behind each optimization lever. Read it before tuning. For the design rationale and how Halo relates to TRL, Accelerate, Unsloth, Axolotl, MS-SWIFT, veRL, and Megatron-LM, see [Why this framework](reference/why-this-framework.md).

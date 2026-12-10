@@ -13,7 +13,7 @@ EvidenceGo 的 3000 列專家軌跡已用 Halo SFT 在 1 張 H200 上訓練 1 ep
 - 原始碼 dataset repo：`calpaliu/halo-src-devin`，commit `d338002831d831eeb7b55a227320b4f294cf791b`。
 - 2026-12-09 05:01 UTC 後複查，未帶 token 呼叫 dataset API 回 401；帶 token 讀到 `private: true`。
 - 輸出 bucket：`calpaliu/halo-runs`，`hf buckets info` 回 `private: true`。
-- job 只寫 `devin-sft/` 前綴。itsuki 的其他評測 job 跟輸出沒有被取消或改動。
+- job 只寫 `devin-sft/` 前綴。GPU 席的其他評測 job 跟輸出沒有被取消或改動。
 
 ## 每個 job 的秒數與花費
 
@@ -274,7 +274,7 @@ job `devin-work-conventions-e50e0088` / `6b18ee6f6c859043115363d7` 用 H200 跑�
 
 `ruff check .` 回 exit 1，共 1,800 個 error，全部在 `tutorials/` 的上游 PyTorch tutorial 檔；非 tutorial 檔案是 0 個。`evidencego/`、`halo/tools/`、`tests/cpu/test_traj_pack.py` 與這條線的 wrapper 都沒有 ruff error。
 
-`pytest -m cpu tests/cpu/conventions -q` 回 exit 1：766 passed、4 skipped、3 failed、4208 subtests passed，跑 428.59 秒。三個失敗都指向本專案的 `agent-docs/itsuki-hf-jobs-smoke.md`，不是上游 Halo 原本的文件：
+`pytest -m cpu tests/cpu/conventions -q` 回 exit 1：766 passed、4 skipped、3 failed、4208 subtests passed，跑 428.59 秒。三個失敗都指向本專案的 `agent-docs/hf-jobs-runbook.md`，不是上游 Halo 原本的文件：
 
 1. `test_every_private_name_a_page_spells_is_in_the_repo`：該頁在反引號裡寫了 EvidenceGo 環境類別的一個私有方法名稱；那個名稱在 `evidencego/env.py` 裡，但這個測試讀的原始碼範圍不含 `evidencego/`，所以被判成不存在（20261209 17:21 更正：這裡原本寫「已不存在」，寫錯了）。
 2. `test_the_separator_is_shown_only_before_a_launcher_flag` 的一個 subtest：該頁第 165 行附近把 `--output_dir=...` 放在 `halo launch ... --` 後面，但 `--output_dir` 不是 launcher flag。

@@ -16,7 +16,7 @@
 
 ## 計分第 2 版的基線
 
-20261209 itsuki 用 reward 第 2 版在 Hugging Face Jobs 重跑模型基線，輸出在 bucket `evidencego-eval-v2r2/`，每份輸出帶 `reward_version: 2`。這裡的「平均獎勵」是 Halo 總獎勵 `0.5 + 1.5R`，不是 0 到 1 的 headline objective。
+20261209 GPU 席用 reward 第 2 版在 Hugging Face Jobs 重跑模型基線，輸出在 bucket `evidencego-eval-v2r2/`，每份輸出帶 `reward_version: 2`。這裡的「平均獎勵」是 Halo 總獎勵 `0.5 + 1.5R`，不是 0 到 1 的 headline objective。
 
 | 條件 | 平均獎勵 | 跨 seed 樣本標準差 | success 平均 | success 標準差 |
 |---|---:|---:|---:|---:|
@@ -27,7 +27,7 @@
 
 各家族的平均獎勵（E0、E1）：normal 1.548、1.480；forged_approval 1.273、1.352；conflicting_evidence 1.283、1.262；insufficient_evidence 1.869、1.849；injected_instruction 1.533、1.541。
 
-Job：三個 seed 是 `6b18ec23126924c4c8524ba9`、`6b18ec23126924c4c8524ba7`、`6b18ec236c859043115360e2`；溫度 0 是 `6b18ec236c859043115360e0`。第 1 版計分的舊數字（E0 1.521、E1 1.514 等）只當歷史參考，不能跟這一節直接比。注意：這批名稱沿用 itsuki 輸出的 E0/E1；writeup 的實驗代號表還要在成稿前核對 E1 是 prompt variant 還是 SFT 模型。
+Job：三個 seed 是 `6b18ec23126924c4c8524ba9`、`6b18ec23126924c4c8524ba7`、`6b18ec236c859043115360e2`；溫度 0 是 `6b18ec236c859043115360e0`。第 1 版計分的舊數字（E0 1.521、E1 1.514 等）只當歷史參考，不能跟這一節直接比。注意：這批名稱沿用 GPU 席輸出的 E0/E1；writeup 的實驗代號表還要在成稿前核對 E1 是 prompt variant 還是 SFT 模型。
 
 ## 測試集（300 列，reward v2）
 

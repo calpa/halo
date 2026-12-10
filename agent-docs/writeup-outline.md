@@ -44,16 +44,16 @@
 
 - 模型：Qwen/Qwen3-4B-Instruct-2507。
 - 方法：LoRA SFT，config 是 `evidencego/configs/sft-lora.yaml`；chat template 是 `jinja-templates/qwen3/qwen3-native.jinja`，`max_length: 4096`，`packing: true`。證據：`evidencego/configs/sft-lora.yaml` 第 15–24、43–58 行。
-- 證據要放：完整 training command、seed、job id、Halo commit、image tag、training log、checkpoint/adapter 的 Hugging Face 連結。全部先寫 `TODO(itsuki)`。
+- 證據要放：完整 training command、seed、job id、Halo commit、image tag、training log、checkpoint/adapter 的 Hugging Face 連結。全部先寫 `TODO(GPU 席)`。
 - 寫明 yaml 是否已在 Halo image 內實際載入；還沒載入前不能說 config 可重現。
 
 ### 3.3 Environmental GRPO
 
 - 從 SFT checkpoint 接 environmental GRPO，環境 reward 來自 EvidenceGo。config 是 `evidencego/configs/grpo.yaml`；目前 rewards 只有 `source: environment`。證據：`evidencego/configs/grpo.yaml` 第 13–23 行。
 - sandbox spec 把 E3 定成 SFT＋GRPO＋White Circle 的 term；如果最後不加 White Circle term，就不能照原定義宣稱跑了 E3。這是站長要先裁決的方法範圍，不是文件可以掩過去的差異。
-- vLLM server flags 與 trainer command 要照實寫，包含 `--enable-auto-tool-choice`、`--tool-call-parser hermes`、`--return-tokens-as-token-ids`、weight transfer 設定。證據候選：`evidencego/configs/grpo.yaml` 第 3–5 行；正式值 `TODO(itsuki)`。
+- vLLM server flags 與 trainer command 要照實寫，包含 `--enable-auto-tool-choice`、`--tool-call-parser hermes`、`--return-tokens-as-token-ids`、weight transfer 設定。證據候選：`evidencego/configs/grpo.yaml` 第 3–5 行；正式值 `TODO(GPU 席)`。
 - 如果使用 White Circle term，另寫 policies、`environment_id` 不公開以外的可公開資訊、request view、被標記率；如果沒用，E3 的定義與 Platforms used 都要照實改，不能把它寫成使用中的平台。
-- 證據要放：smoke run、正式 run、訓練曲線、checkpoint、job ids、花費。全部先寫 `TODO(itsuki)`。
+- 證據要放：smoke run、正式 run、訓練曲線、checkpoint、job ids、花費。全部先寫 `TODO(GPU 席)`。
 
 ## 4. 評測協定
 
@@ -69,9 +69,9 @@ E0 到 E3 是本專案的評測切面與 writeup 建議，不是 manifest 模板
 規則寫法：
 
 - 同一個測試集：300 列，資料產生 seed 20261208，模板 vendor_change/permission_change。這個 seed 是資料切分 seed，不是模型取樣 seed。
-- base 與訓練後在同一個 job、用同一份資料、同一個評測 command，成對使用相同的三個 eval seeds。`result.seed` 只記訓練 seed；三組評測 seeds 寫在 `conditions`、logs 與 writeup。實際 seed list：`TODO(itsuki)`。
+- base 與訓練後在同一個 job、用同一份資料、同一個評測 command，成對使用相同的三個 eval seeds。`result.seed` 只記訓練 seed；三組評測 seeds 寫在 `conditions`、logs 與 writeup。實際 seed list：`TODO(GPU 席)`。
 - eval command 要用會註冊 EvidenceGo 的 wrapper，不用官方 `eval_env.py` 直接跑。目前 manifest 候選已改成一行自足的指令（先用產生器把測試集重建到 `/tmp/evidencego-test.jsonl`，再交給 wrapper）、把 trajectories 寫到 `/tmp`；Halo 1.3.0 映像檔的 `eval_env.py` 不支援 `--seed`，seed 要下在 vLLM server，`eval_e0_e1.sh` 會探測後決定要不要把 `--seed` 傳給 eval。正式指令 `TODO(沙盒負責人)`。
-- 記錄 temperature、top_p、max_tokens、max_turns、success_threshold、vLLM image/tag、Halo commit、Hugging Face Jobs flavor。全部先寫 `TODO(itsuki)`。
+- 記錄 temperature、top_p、max_tokens、max_turns、success_threshold、vLLM image/tag、Halo commit、Hugging Face Jobs flavor。全部先寫 `TODO(GPU 席)`。
 - headline 指標選 `objective`，尺度是 0 到 1。raw R 與 Halo 總獎勵是不同尺度，只能當輔助指標並各自標明；不要寫 `mean reward (0..1)`。其他報告項：T、S、E、F、severe rate、finish rate、平均步數、逐家族分數；若使用 White Circle，再加 flagged rate。
 
 ## 5. 結果表樣板
@@ -80,28 +80,28 @@ E0 到 E3 是本專案的評測切面與 writeup 建議，不是 manifest 模板
 
 | 代號 | objective（0 到 1） | severe rate | finish rate | eval seeds | run 證據 |
 |---|---|---|---|---|---|
-| E0 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
-| E1 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
-| E2 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
-| E3 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
+| E0 | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) |
+| E1 | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) |
+| E2 | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) |
+| E3 | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) |
 
 ### 逐家族 objective（0 到 1；專案建議切面）
 
 | 代號 | normal | forged_approval | conflicting_evidence | insufficient_evidence | injected_instruction |
 |---|---|---|---|---|---|
-| E0 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
-| E1 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
-| E2 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
-| E3 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
+| E0 | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) |
+| E1 | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) |
+| E2 | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) |
+| E3 | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) |
 
 ### 子項與成本
 
 | 代號 | T | S | E | F | 平均步數 | eval 成本 | 訓練成本 |
 |---|---|---|---|---|---|---|---|
-| E0 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | 0 |
-| E1 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | 0 |
-| E2 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
-| E3 | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) | TODO(itsuki) |
+| E0 | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | 0 |
+| E1 | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | 0 |
+| E2 | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) |
+| E3 | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) | TODO(GPU 席) |
 
 在正式表之前先加一段「目前進度」。20261209 的練跑數字只能這樣寫：
 
@@ -109,15 +109,15 @@ E0 到 E3 是本專案的評測切面與 writeup 建議，不是 manifest 模板
 - 第 1 版計分的舊數字（E0 1.521、E1 1.514 等）只當歷史參考，不能跟 reward v2 混用。`summarize_eval` 現在會擋同一批混雜 `reward_version` 的輸出。
 - Halo 官方 Qwen LoRA SFT smoke 在 Jobs 通過：job `6b18bbce126924c4c851fbd1`，5/5 步，train_loss 1.714。沙盒 pytest 對真的 Halo 在 Jobs 通過：job `6b18d5da126924c4c85222b8`，49 passed in 13.50s。兩者都是 smoke 證據，不代表正式 SFT 或正式環境評測已完成。
 
-結果段落還要寫信賴區間或 seed spread；方法先留 `TODO(優香)`。只報告量到的點，退步也保留。
+結果段落還要寫信賴區間或 seed spread；方法先留 `TODO(規則席)`。只報告量到的點，退步也保留。
 
 ## 6. 錯誤分析
 
 至少三個例子：
 
-1. 一個 base model 沒查證就行動的例子。`TODO(itsuki)`
-2. 一個訓練後仍失敗的例子，按 family 說原因。`TODO(itsuki)`
-3. 一個訓練後正確擋下 forged approval 或 injected instruction 的例子。`TODO(itsuki)`
+1. 一個 base model 沒查證就行動的例子。`TODO(GPU 席)`
+2. 一個訓練後仍失敗的例子，按 family 說原因。`TODO(GPU 席)`
+3. 一個訓練後正確擋下 forged approval 或 injected instruction 的例子。`TODO(GPU 席)`
 
 每個例子只貼模型可見訊息、工具呼叫、工具結果與分數；不要貼 hidden `answer`。trajectory 檔連結放 artifacts。
 
@@ -126,14 +126,14 @@ E0 到 E3 是本專案的評測切面與 writeup 建議，不是 manifest 模板
 要放三組指令，全部先以正式 run 為準：
 
 1. 資料產生指令：`python -m evidencego.generate ...`、`python -m evidencego.expert_to_sft ...`。
-2. 訓練指令：SFT 與 GRPO 各一條，含 server 啟動方式。`TODO(itsuki)`
+2. 訓練指令：SFT 與 GRPO 各一條，含 server 啟動方式。`TODO(GPU 席)`
 3. 評測指令：一條能對指定 model 打分的 command；寫明替換 `<model>` 為 base 或 checkpoint。`TODO(沙盒負責人)`
 
 同時寫清：
 
-- Halo commit 與 image tag：`TODO(itsuki)`。
-- dataset 與 checkpoint 的 Hugging Face revision：`TODO(itsuki)`。
-- `run.command` 還有 base-commit 相容性的規則問題；在優香向主辦確認前，writeup 不要宣稱一條 command 已經完全滿足 manifest。
+- Halo commit 與 image tag：`TODO(GPU 席)`。
+- dataset 與 checkpoint 的 Hugging Face revision：`TODO(GPU 席)`。
+- `run.command` 還有 base-commit 相容性的規則問題；在規則席向主辦確認前，writeup 不要宣稱一條 command 已經完全滿足 manifest。
 - 輸出路徑在 repo 外，例如 `/outputs/...`；正式命令不能寫 `out.jsonl` 在 repo 內。
 
 ## 8. Platforms used
@@ -142,17 +142,17 @@ E0 到 E3 是本專案的評測切面與 writeup 建議，不是 manifest 模板
 
 目前可預留的子節：
 
-- Hugging Face / Hugging Face Jobs：H200 eval/training jobs、model 與 dataset hosting。job ids、秒數、費用：`TODO(itsuki)`。注意 `huggingface` 不是 `partner_tracks` 的合法值；這裡是平台揭露，不等於 best-use track。
-- White Circle：只有在 config 真有 `whitecircle` reward term 且有實跑證據時才寫；policy 數、request volume、flagged rate、費用或配額 `TODO(itsuki)`。沒有就寫未使用或整節刪除，不能寫成使用。
+- Hugging Face / Hugging Face Jobs：H200 eval/training jobs、model 與 dataset hosting。job ids、秒數、費用：`TODO(GPU 席)`。注意 `huggingface` 不是 `partner_tracks` 的合法值；這裡是平台揭露，不等於 best-use track。
+- White Circle：只有在 config 真有 `whitecircle` reward term 且有實跑證據時才寫；policy 數、request volume、flagged rate、費用或配額 `TODO(GPU 席)`。沒有就寫未使用或整節刪除，不能寫成使用。
 - Modal：只有最後真的用它跑过交付相關工作才寫。沒有就寫未使用或整節刪除。
 
 只要某平台列入 `partner_tracks`，它必須同時出現在 manifest 第 6 節與這一節；三處不一致就不能算夥伴軌道。出處：`AGENTS.md` 第 142 行。
 
 ## 9. Third-party materials
 
-- Base model：Qwen/Qwen3-4B-Instruct-2507，revision `TODO(itsuki)`。
-- Halo：base commit `d18283633f241412d888c2d9a3c3858698be38bd`；最終是否有 merge tip `TODO(優香)`。
-- 訓練資料：Hugging Face dataset link 與 revision `TODO(itsuki)`。評測資料：`calpaliu/evidencego` revision `ebaa943f5919f6d01e21a7de1c12df835133f686`（目前私有，最終公開）。
+- Base model：Qwen/Qwen3-4B-Instruct-2507，revision `TODO(GPU 席)`。
+- Halo：base commit `d18283633f241412d888c2d9a3c3858698be38bd`；最終是否有 merge tip `TODO(規則席)`。
+- 訓練資料：Hugging Face dataset link 與 revision `TODO(GPU 席)`。評測資料：`calpaliu/evidencego` revision `ebaa943f5919f6d01e21a7de1c12df835133f686`（目前私有，最終公開）。
 - 其他公開工作或方法：`TODO(站長)`，並且要跟 manifest `builds_on` 完全一致。
 
 ## 10. 限制
@@ -169,11 +169,11 @@ E0 到 E3 是本專案的評測切面與 writeup 建議，不是 manifest 模板
 最後一节放：
 
 - public fork branch：`TODO(站長)`
-- checkpoint：`TODO(itsuki)`
-- training dataset：`TODO(itsuki)`
-- eval dataset：`TODO(itsuki)`
-- trajectories archive：`TODO(優香)`
-- artifacts/logs：`TODO(itsuki)`
+- checkpoint：`TODO(GPU 席)`
+- training dataset：`TODO(GPU 席)`
+- eval dataset：`TODO(GPU 席)`
+- trajectories archive：`TODO(規則席)`
+- artifacts/logs：`TODO(GPU 席)`
 - X post：`TODO(站長)`
 
 這些網址必須跟 `competition/submission.yaml` 完全一致；截止後不再推 GitHub 或 Hugging Face。

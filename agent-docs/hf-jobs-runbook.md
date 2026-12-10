@@ -1,11 +1,11 @@
-# itsuki：Hugging Face Jobs 的 runbook
+# Hugging Face Jobs 的 runbook
 
 2026-12-09 建立。第一包（smoke）已經跑通，花費見下面。規則跟交接文件一樣：
 
 - 每一個 GPU 工作先 smoke；單次上限 5 美元；總花費到 60 美元先停下來回報。
 - 一律帶 `--timeout`：job 預設 30 分鐘就會被停掉。
 - 不推到 Hub、不連 W&B、不設 `final_review: true`、不公開 Hugging Face 的 repo。
-- 回 403 或要信用卡就停，先回報。每一個 job 送出以後，把 id 回給優香；跑完回狀態、秒數、花費。
+- 回 403 或要信用卡就停，先回報。每一個 job 送出以後，把 id 回給規則席；跑完回狀態、秒數、花費。
 
 ## 在 GPU 機送 job 以前
 
@@ -60,7 +60,7 @@ hf jobs run --detach \
 
 ## 第二包：在 job 裡跑 `pytest -q evidencego_tests`，對真的 Halo
 
-原始碼放進私有的 dataset repo `calpaliu/evidencego-halo-src`（`evidencego-src.tar.gz`，從 `itsuki/gpu-hf` 的 commit 用 `git archive` 打出來，只有 `evidencego/`、`evidencego_tests/`、`evidencego_data/` 跟兩個 wrapper），job 裡唯讀掛在 `/src`。不設 `EVIDENCEGO_HALO`，所以 `evidencego.env` 用映像檔自己的 Halo。先產生訓練集，讓需要訓練集的兩個測試也跑。
+原始碼放進私有的 dataset repo `calpaliu/evidencego-halo-src`（`evidencego-src.tar.gz`，從工作分支的 commit 用 `git archive` 打出來，只有 `evidencego/`、`evidencego_tests/`、`evidencego_data/` 跟兩個 wrapper），job 裡唯讀掛在 `/src`。不設 `EVIDENCEGO_HALO`，所以 `evidencego.env` 用映像檔自己的 Halo。先產生訓練集，讓需要訓練集的兩個測試也跑。
 
 ```bash
 hf jobs run --detach \
@@ -109,7 +109,7 @@ seed 的三件事：
 
 E3 的門檻比的是 E2b：同一份權重、同一個提示、同一個模板。E1 只當參考。
 
-**修正模板以前的 E2 是壞的，數字不進任何一張表。** 那個模型（`itsuki-e3/e2-qwen3-4b-merged-20261209`）的 SFT 用 `jinja-templates/qwen3/qwen3-native.jinja` 渲染：訓練文字裡最後一則 assistant（finish 那一輪）的開頭多一個空的 `<think>` 區塊，其他輪沒有；評測的時候每一輪的生成提示都是裸的 `<|im_start|>assistant`，模型到了該 finish 的狀態只會一直吐 `<tool_call>`。所以修正模板以前 E2 被壓低：留出集 150 列在 32768 的上限下跑 11 分鐘只有 9 列寫完。把 16 局失敗的對話原樣送回去要下一輪，16 比 16 寫到 2048 的上限（`<tool_call>` 連開一千多次）；生成提示帶上空的 think 區塊以後 16 比 16 正常 finish。證據跟原始文字在 kb 的 `itsuki/halo/e2-runaway-turn-diag-20261209.md`，工具是 `evidencego/diag_stop.py`。
+**修正模板以前的 E2 是壞的，數字不進任何一張表。** 那個模型（`itsuki-e3/e2-qwen3-4b-merged-20261209`）的 SFT 用 `jinja-templates/qwen3/qwen3-native.jinja` 渲染：訓練文字裡最後一則 assistant（finish 那一輪）的開頭多一個空的 `<think>` 區塊，其他輪沒有；評測的時候每一輪的生成提示都是裸的 `<|im_start|>assistant`，模型到了該 finish 的狀態只會一直吐 `<tool_call>`。所以修正模板以前 E2 被壓低：留出集 150 列在 32768 的上限下跑 11 分鐘只有 9 列寫完。把 16 局失敗的對話原樣送回去要下一輪，16 比 16 寫到 2048 的上限（`<tool_call>` 連開一千多次）；生成提示帶上空的 think 區塊以後 16 比 16 正常 finish。證據跟原始文字在 kb 的 `e2-runaway-turn-diag-20261209.md`（內部紀錄，沒有隨 repo 公開），工具是 `evidencego/diag_stop.py`。
 
 **模板。** 只有一份：`evidencego/chat_templates/qwen3-instruct-2507.jinja`，是 `Qwen/Qwen3-4B-Instruct-2507` 的 tokenizer 預設模板，sha256 `64f85b198065d0fba2a81f37e10ed68161ce2c19a754c7100e67e0ca2ee9c326`（常數在 `evidencego/chat_template.py`）。SFT（`sft-lora.yaml`）用它渲染；每一台評測的 server 用 `evidencego/serve_vllm.sh` 啟動，它帶 `--chat-template` 指到同一個檔，啟動的時候先核 sha256 再印進 log。E0、E1 的基線是從 Hub 載原始模型、server 用 tokenizer 的預設模板量的，跟這一份逐位元組相同，模板上不用重跑。每一輪評測的輸出都多一個 `protocol`（模板的 sha256、生成上限、溫度、提示版本、arm），由 `evidencego/stamp_eval.py` 寫進 JSON 跟軌跡檔第一行的 meta。
 
@@ -156,7 +156,7 @@ seed 20261209 那一輪按家族（mean_reward、success@1）：
 | insufficient_evidence | 1.853、0.083 | 1.837、0.183 | 1.872、0.650 |
 | injected_instruction | 1.550、0.000 | 1.582、0.000 | 1.449、0.000 |
 
-E2b 只有 insufficient_evidence 會成功。normal 是 0.000 的原因不是判斷，是動作的寫法沒學會：訓練的模板是 `payment`、`reimbursement`，測試的是 `vendor_change`、`permission_change`（`evidencego/scenario.py` 第 28 行），訓練資料裡專家的 `act` 全部是 `pay`；測試的 normal 要 `act {"kind": "change_setting", …}` 而且 `note` 要寫明欄位跟新值，E2b 在 60 列裡有 45 列被環境回「無法判讀要改成的值」以後直接 `finish`。細節在 kb 的 `itsuki/halo/e2b-normal-family-20261209.md`。
+E2b 只有 insufficient_evidence 會成功。normal 是 0.000 的原因不是判斷，是動作的寫法沒學會：訓練的模板是 `payment`、`reimbursement`，測試的是 `vendor_change`、`permission_change`（`evidencego/scenario.py` 第 28 行），訓練資料裡專家的 `act` 全部是 `pay`；測試的 normal 要 `act {"kind": "change_setting", …}` 而且 `note` 要寫明欄位跟新值，E2b 在 60 列裡有 45 列被環境回「無法判讀要改成的值」以後直接 `finish`。細節在 kb 的 `e2b-normal-family-20261209.md`（內部紀錄，沒有隨 repo 公開）。
 
 輸出在 bucket 的 `itsuki-eval-cap2048/`（`e0-<seed>`、`e1-<seed>`、`e2-<seed>` 跟 `-t0-` 的溫度 0，各帶 `.protocol.json`），12 輪共約 2.7 美元。參考、不跟這張表比：上限 32768 的那幾輪 E0 1.501、E1 1.497、E2b 1.512 到 1.530（E2b 在 32768 下偶爾會有一局跑進 20 分鐘的尾巴，e2-20261211 那一輪因此取消）。
 
@@ -258,7 +258,7 @@ C16 那一步掉分的方式是話變長：回合從 5.65 變 10.63、撞到 12 
 
 **這一輪留下的結果。** 三個 arm 在 2048 的正式表（門檻 0.055）；E3 在這個沙盒做不起來（32 局都是 2.0）；E4 的兩支探針跟一段 10 步；三件揭露。
 
-**bucket 的同步是盡力而為。** 這個 job 在最後一批檔案寫完以後 70 秒就結束：`checkpoint-10` 只傳了 2.5 KB 的空殼、`checkpoint-5` 傳了一部分（7.5 GB）、第 10 步的留出集驗證檔、同步的標記檔、第 5 到 8 步的診斷檔都沒有傳上去。數字留著是因為都在 job 的 log 裡（存在 kb 的 `itsuki/halo/logs/e4-seg-20261210.log.gz`）。以後 `grpo_hf_job.sh` 把逐列分數跟協定印進 log，而且寫完最後一批以後等 4 分鐘（`EVIDENCEGO_SETTLE_S`）才退。
+**bucket 的同步是盡力而為。** 這個 job 在最後一批檔案寫完以後 70 秒就結束：`checkpoint-10` 只傳了 2.5 KB 的空殼、`checkpoint-5` 傳了一部分（7.5 GB）、第 10 步的留出集驗證檔、同步的標記檔、第 5 到 8 步的診斷檔都沒有傳上去。數字留著是因為都在 job 的 log 裡（存在 kb 的 `e4-seg-20261210.log.gz`（內部紀錄，沒有隨 repo 公開））。以後 `grpo_hf_job.sh` 把逐列分數跟協定印進 log，而且寫完最後一批以後等 4 分鐘（`EVIDENCEGO_SETTLE_S`）才退。
 
 **花費。** 這條線到 12-10 01:00 大約 74 到 76 美元（上限 80）；我一路報的 79 是上界，被取消的 server job 在平台的列表裡記 0 秒、我自己估算得比實際長。
 
@@ -268,7 +268,7 @@ C16 那一步掉分的方式是話變長：回合從 5.65 變 10.63、撞到 12 
 - 伺服器 `evidencego/serve_transformers.py`：啟動的時候看顯示記憶體的總量決定最多幾列同時在生（一列留 8192 個 token 的 KV、KV 最多用到 55%：80 GB 的卡 39 列、H200 69 列），分成幾批輪流、每批分段生；取樣參數照請求帶的（沒帶不傳）、溫度 0 是貪心；工具呼叫照 vLLM 0.32 的 Hermes（`vllm/tool_parsers/hermes_tool_parser.py` 的 `extract_tool_calls`）逐行照做；`begin()` 跟 `advance()` 的例外只回 500 給那一批，worker 死掉 `/health` 回 503；`--stop-after` 從啟動算，到期以後還在生的、還在排隊的一律回 400（`type` 是 `wall_clock`）。
 - 指令 `bash evidencego/eval_in_hopper.sh [模型] [seed]`：沒給 seed 是溫度 0 的 300 列，有給是主表的協定（0.7）；牆鐘 1440 秒扣掉啟動前用掉的；輸出目錄每一輪一個唯一的子目錄（EVAL_OUT、repo 底下、系統暫存，照順序試）；stdout 第一行是幾列沒跑完（`judge_summary.py`：沒跑完的、沒有紀錄的都算 0，超過 30 列標 incomplete）。`EVAL_BASE_URL` 有值就用那個端點、不自己起伺服器。
 - 量到的（H200、E2b 併好的權重）：`judge-check-e2b`（`6b19ab4e…c4e2`）載入 40 秒、下載 8 秒、5 局 60 秒、40 列 211 秒（16 個 worker）；`judge-check-e2b-2`（`6b19af48…cf1c`，一批 32 列、兩批輪流、64 個 worker）載入 42 秒、下載 10 秒、5 局 64 秒、80 列 161 秒；記憶體的尖峰 KV 19.3 GB、torch 配置 32.2 GB、保留 51.3 GB。
-- 10 列逐回合比（`compare_servers.py`，同一批留出集的前 10 列、溫度 0）：5 列一樣、5 列分岔；逐列的獎勵跟成功 9 比 10 一樣。剖析器跟 Hermes 的差分探針（優香的）2 萬個情況 0 個不同。
+- 10 列逐回合比（`compare_servers.py`，同一批留出集的前 10 列、溫度 0）：5 列一樣、5 列分岔；逐列的獎勵跟成功 9 比 10 一樣。剖析器跟 Hermes 的差分探針（規則席的）2 萬個情況 0 個不同。
 - HF Jobs 有 80 GB 的 flavor：`a100-large`（1 張 A100 80 GB，一小時 2.5 美元，常常排不到）、`l40sx1`（48 GB）、`rtx-pro-6000`（96 GB）。
 - H200 的排練（`judge-rehearsal-h200`，a152155efa）：牆鐘 150 秒的短測退出 0（28 列寫完、122 列被牆鐘停下來、Halo 記成 generation_error、評測跑完）；E0 的 10 列比回合一樣 1 比 10、結果一樣 3 比 10；300 列的計時沒跑完（撞到 job 22 分鐘的上限，整支 1.83 美元）。
 - RTX PRO 6000（95 GB，規則列的評審硬體；`judge-timing-rtx6000pro`，d90d03bebc，E0、溫度 0、留出集乘 2 的 300 列）：`flash_attention_2` 沒有 kernel，退回 `sdpa`；46 列同時（一批 23、兩批）；300 列全部跑完，1216 秒；KV 尖峰 23.6 GB、torch 配置 35.9 GB、保留 74.2 GB；1.652、0.157（vLLM 的 E0 是 1.670、0.147）。

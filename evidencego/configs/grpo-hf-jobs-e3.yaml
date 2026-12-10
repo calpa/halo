@@ -7,7 +7,7 @@
 # 驗證不在這裡（eval_strategy: no）：訓練完在同一個 job 裡對 vLLM server 跑訓練集切出來的 5%（150 列），
 # 由 evidencego/grpo_hf_job.sh 負責；測試集留到最後的正式評測。
 #
-# 一棒的做法（兩個 job、各一張 H200、同一個 network group）見 agent-docs/itsuki-hf-jobs-smoke.md。
+# 一棒的做法（兩個 job、各一張 H200、同一個 network group）見 agent-docs/hf-jobs-runbook.md。
 # 這是「環境回饋的 GRPO」，沒有 White Circle 的 reward term（environment_id 還沒有）。
 
 model_name_or_path: /outputs/itsuki-e3/e2b-qwen3-4b-merged-20261209  # 每一棒都是同一個 E2b：KL 的參照從它載，policy 由 checkpoint-N 載進來

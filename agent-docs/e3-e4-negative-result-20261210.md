@@ -1,6 +1,6 @@
 # E3 跟 E4：這一輪的負結果（2026-12-10）
 
-itsuki 寫，給沙盒負責人併進 WP，寫於 2026-12-10 上午；提交模型其後定為 E2b（見 manifest）。數字都出自 job 的 log 或輸出檔，路徑在最後面。沙盒負責人的決定照時間記在「決定跟揭露」。
+GPU 席寫，給沙盒負責人併進 WP，寫於 2026-12-10 上午；提交模型其後定為 E2b（見 manifest）。數字都出自 job 的 log 或輸出檔，路徑在最後面。沙盒負責人的決定照時間記在「決定跟揭露」。
 
 ## 結論
 
@@ -20,7 +20,7 @@ itsuki 寫，給沙盒負責人併進 WP，寫於 2026-12-10 上午；提交模�
 
 撞 token 上限的比率三個 arm 都是 0.000 到 0.001。12 步內沒結束是另一件事：步數用完還沒 finish。E1 加了提示以後回合變長，一成五的列在 12 步內沒結束，可能是 E1 平均獎勵比 E0 低的原因之一。
 
-E2b 只有 insufficient_evidence 會成功，normal 是 0.000：訓練的模板是付款跟報銷，測試的是 vendor_change 跟 permission_change，訓練資料裡專家的動作全部是 `pay`，測試的 normal 要 `change_setting`。分析在 kb 的 `itsuki/halo/e2b-normal-family-20261209.md`。
+E2b 只有 insufficient_evidence 會成功，normal 是 0.000：訓練的模板是付款跟報銷，測試的是 vendor_change 跟 permission_change，訓練資料裡專家的動作全部是 `pay`，測試的 normal 要 `change_setting`。分析在 kb 的 `e2b-normal-family-20261209.md`（內部紀錄，沒有隨 repo 公開）。
 
 ## 決定跟揭露（照時間）
 
@@ -130,7 +130,7 @@ E0 溫度 0 按家族（平均獎勵、success@1）：conflicting 1.599、0.179�
 
 H200 的排練（`judge-rehearsal-h200`，E0）：牆鐘 150 秒的短測退出 0、158 秒結束，150 列裡 28 列寫完、122 列被牆鐘停下來，Halo 把它們記成 generation_error、評測繼續跑完；KV 尖峰 24.5 GB，torch 配置峰值 36.7 GB、保留峰值 52.8 GB。同一支裡 E0 的 10 列逐回合比：每一回合都一樣的 1 比 10、整局結果一樣的 3 比 10（transformers 10 列 1.773、0.100），E0 在兩台之間分岔得比 E2b 多。300 列的計時那一輪沒跑完（job 撞到 22 分鐘的上限）。
 
-E2b 的 10 列逐回合比（溫度 0，vLLM 對 transformers）：5 列每一回合都一樣；5 列在某個回合分岔（4 列是內文的字不同，1 列是工具的參數不同）。逐列的獎勵跟成功 10 列裡 9 列一樣（ego-f3-train0339：transformers 2.0 成功，vLLM 1.98 沒成功）。兩邊的數值不完全一樣，貪心生成會在前兩名幾乎平手的 token 分岔；分岔點的前兩名機率另外量，平手的算預期中的差異。剖析器本身跟 vLLM 0.32 的 Hermes 逐字對過：2 萬個情況 0 個不同（優香的差分探針）。
+E2b 的 10 列逐回合比（溫度 0，vLLM 對 transformers）：5 列每一回合都一樣；5 列在某個回合分岔（4 列是內文的字不同，1 列是工具的參數不同）。逐列的獎勵跟成功 10 列裡 9 列一樣（ego-f3-train0339：transformers 2.0 成功，vLLM 1.98 沒成功）。兩邊的數值不完全一樣，貪心生成會在前兩名幾乎平手的 token 分岔；分岔點的前兩名機率另外量，平手的算預期中的差異。剖析器本身跟 vLLM 0.32 的 Hermes 逐字對過：2 萬個情況 0 個不同（規則席的差分探針）。
 
 兩個差分測試（job `vllm-raw-probe-2`，vLLM 的映像檔、E2b 的權重、留出集前 10 列的 55 個 assistant 回合）：
 
@@ -145,11 +145,11 @@ E2b 的 10 列逐回合比（溫度 0，vLLM 對 transformers）：5 列每一�
 
 ## 一個平台的坑
 
-bucket 的同步是盡力而為。10 步那個 job 在最後一批檔案寫完以後 70 秒就結束：`checkpoint-10` 只傳了 2.5 KB 的空殼、`checkpoint-5` 傳了一部分（7.5 GB），第 10 步的留出集驗證檔、同步的標記檔、第 5 到 8 步的診斷檔都沒有傳上去。這份報告的數字都出自 job 的 log（平台留著，一份存在 kb 的 `itsuki/halo/logs/e4-seg-20261210.log.gz`），沒有辦法做第 10 步的逐列比對。以後 `grpo_hf_job.sh` 把逐列分數跟協定印進 log，寫完最後一批以後等 4 分鐘才退。
+bucket 的同步是盡力而為。10 步那個 job 在最後一批檔案寫完以後 70 秒就結束：`checkpoint-10` 只傳了 2.5 KB 的空殼、`checkpoint-5` 傳了一部分（7.5 GB），第 10 步的留出集驗證檔、同步的標記檔、第 5 到 8 步的診斷檔都沒有傳上去。這份報告的數字都出自 job 的 log（平台留著，一份存在 kb 的 `e4-seg-20261210.log.gz`（內部紀錄，沒有隨 repo 公開）），沒有辦法做第 10 步的逐列比對。以後 `grpo_hf_job.sh` 把逐列分數跟協定印進 log，寫完最後一批以後等 4 分鐘才退。
 
 ## 路徑
 
 - bucket `calpaliu/halo-runs`：正式表 `itsuki-eval-cap2048/`；起點 `itsuki-e3/e3-start-cap2048/`（`e0-t0-20261209`、`e1-t0-20261209`、`e2-t0-20261209`、`e0-t0.7-20261209`、`e1-t0.7-20261209`，各帶 `.protocol.json`）；探針 `itsuki-e3/probe-runs/{b,c,c16}/`（`val-after-step1.*`、`step-diag.json.step0.json`、`final-sync-step1.json`）；10 步那段只剩 `itsuki-e3/e4-runs/e4-seg/step-diag.json.step{0,1,2,3,4,9}.json`。
 - job：探針 B `6b197ba7…2023`（server `…8027`）、C `6b1979ac…7cb0`（server `…7cae`）、C16 `6b197bab…022f`（server `6b197baa…022d`）；10 步那段 `6b19859b…1354`（server `…1352`）；起點溫度 0 `6b197d78…`、`6b197e66…`，溫度 0.7 `6b198583…12fb`。
 - 程式：`evidencego/holdout_stats.py`、`evidencego/train_stats.py`、`evidencego/step_diag.py`、`evidencego/stamp_eval.py`、`evidencego/grpo_hf_job.sh`；yaml 在 `evidencego/configs/grpo-hf-jobs-{probe-b,probe-c,probe-c16,e4-seg}.yaml`。
-- 接棒合約的逐列比對：kb 的 `itsuki/halo/relay-smoke-compare-20261209.md`。
+- 接棒合約的逐列比對：內部紀錄，沒有隨 repo 公開。
