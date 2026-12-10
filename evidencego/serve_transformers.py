@@ -57,6 +57,7 @@ END_TOKENS = (151645, 151643)  # <|im_end|> 跟 <|endoftext|>：模型 generatio
 # 一列最壞的情況：提示加上 2048 個新生成的 token，留 8192 個 token 的 KV；KV 最多用到顯示記憶體的這個比例
 ROW_TOKENS = 8192
 KV_SHARE = 0.55
+UPSTREAM_TIMEOUT_S = 600.0  # 轉送的時候等上游的上限（秒），再跟牆鐘取短的
 ATTENTIONS = ("flash_attention_2", "sdpa", "eager")
 Clock = Callable[[], float]
 
@@ -573,6 +574,19 @@ class Engine(Deadline):
         return status, payload
 
 
+def _socket_of(response) -> object:
+    """urllib 的回應底下那個 socket（CPython 的 HTTPResponse.fp 是 socket 的檔案物件）；拿不到回 None。"""
+    return getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+
+
+def _error_text(error: urllib.error.HTTPError) -> str:
+    """上游的錯誤回應裡的前幾個字（最多讀 2000 個 bytes）。"""
+    try:
+        return error.read(2000).decode("utf-8", "replace")[:500]
+    except Exception:  # 讀不了就不印內文
+        return ""
+
+
 class Forwarder(Deadline):
     """不載模型，只把請求轉給別的端點，負責牆鐘：到期回 400，等上游的時間也受牆鐘約束。
 
@@ -600,27 +614,51 @@ class Forwarder(Deadline):
     def limits(self) -> dict:
         return {"mode": "forward", "upstream": self.upstream, "workers": self.pool._max_workers}
 
+    def _read(self, response) -> bytes | None:
+        """把上游的回應一段一段讀完：socket 的逾時只管單一次讀，所以每讀一段就重設成剩餘的牆鐘（絕對期限），
+        慢吞吞的上游拖不過牆鐘。到期了回 None。"""
+        chunks = []
+        while True:
+            left = self.bounded(UPSTREAM_TIMEOUT_S)
+            if left <= 0:
+                return None
+            sock = _socket_of(response)
+            if sock is not None:
+                sock.settimeout(left)
+            chunk = response.read1(65536)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+
     def _send(self, path: str, payload: dict | None) -> tuple[int, object]:
-        """送給上游。到期了還沒送出去的回 (0, None)；連不上、回的不是 JSON，回結構化的 502，不讓例外跑出去。"""
-        if path == "/v1/chat/completions" and self.expired():
+        """送給上游。到期了就回 (0, None)：送出去以前（序列化以後）、收完以後各查一次，回應收到一半到期也是 (0, None)。
+
+        上游的 HTTP 狀態原樣回（主辦的端點回 404 就是 404，不改寫）；連不上、回的不是 JSON，回結構化的 502，不讓例外跑出去。
+        """
+        if self.expired():
+            return 0, None
+        data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        if self.expired():  # 序列化以後、送出去以前再查一次
+            return 0, None
+        left = self.bounded(UPSTREAM_TIMEOUT_S)  # 剩不到一秒就等那不到一秒，不再墊到 1 秒
+        if left <= 0:
             return 0, None
         request = urllib.request.Request(
             self.upstream + path,
-            data=None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            data=data,
             headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=max(1.0, self.bounded(600))) as response:
-                return response.status, json.loads(response.read().decode("utf-8"))
+            with urllib.request.urlopen(request, timeout=left) as response:
+                body = self._read(response)
+                if body is None or self.expired():  # 回應收到一半到期，或收完的時候已經過期：不放行
+                    return 0, None
+                return response.status, json.loads(body.decode("utf-8"))
         except urllib.error.HTTPError as error:
-            return error.code, {
-                "error": {
-                    "type": "upstream",
-                    "status": error.code,
-                    "message": error.read().decode("utf-8", "replace")[:500],
-                }
-            }
-        except OSError as error:
+            return error.code, {"error": {"type": "upstream", "status": error.code, "message": _error_text(error)}}
+        except OSError as error:  # 連不上、讀的時候逾時
+            if self.expired():
+                return 0, None
             return 502, {"error": {"type": "upstream", "message": f"上游連不上：{error!r}"[:200]}}
         except ValueError as error:
             return 502, {"error": {"type": "upstream", "message": f"上游回的不是 JSON：{error!r}"[:200]}}
@@ -647,7 +685,7 @@ class Forwarder(Deadline):
             )
         except Exception as error:  # 任何沒料到的錯都回結構化的 502，不讓例外跑出 handler
             return 502, {"error": {"type": "upstream", "message": f"{error!r}"[:200]}}
-        if status == 0:
+        if status == 0 or self.expired():  # 送出去以前到期（0），或收完的時候已經過期：都不放行
             return self.wall_clock_error()
         return (
             (status, payload)
@@ -659,9 +697,15 @@ class Forwarder(Deadline):
         """先確定上游連得上，再回我們這邊的名字（評測開始以前會核對模型名）。"""
         if self.expired():
             return self.wall_clock_error()
-        status, _ = self._send("/v1/models", None)
-        if status != 200:
-            return 502, {"error": {"type": "upstream", "message": f"上游的 /v1/models 回 {status}"}}
+        status, payload = self._send("/v1/models", None)
+        if status == 0:
+            return self.wall_clock_error()
+        if status != 200:  # 上游的 HTTP 狀態原樣回（404、401…）；我們這邊連不上才是 502。錯誤的內容是結構化的
+            return (
+                (status, payload)
+                if isinstance(payload, dict)
+                else (status, {"error": {"type": "upstream", "message": f"上游的 /v1/models 回 {status}"}})
+            )
         return 200, {"object": "list", "data": [{"id": self.name, "object": "model", "owned_by": "upstream"}]}
 
 

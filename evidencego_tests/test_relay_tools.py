@@ -602,6 +602,64 @@ def test_the_forwarder_turns_upstream_failures_into_structured_502s_and_never_se
         forwarder.pool.shutdown()
 
 
+def _stub_upstream() -> http.server.ThreadingHTTPServer:
+    """假的主辦端點：/v1/models 回 404；/never 收了請求以後一直不回；POST 的回應每 0.05 秒只送一個 byte。"""
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *unused) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            if self.path == "/v1/models":
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                time.sleep(5)  # 一直不回
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            body = b'{"choices": [{"message": {"content": "slow"}}]}' * 2
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                for byte in body:  # 每 0.05 秒一個 byte：全部送完要 3.5 秒
+                    self.wfile.write(bytes([byte]))
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:
+                pass  # 我們這邊到期走了
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_the_forwarder_is_bounded_by_the_absolute_wall_clock_and_keeps_the_upstream_status() -> None:
+    # Sol 的審查：max(1.0, 剩餘) 會超過不到一秒的預算；socket 的逾時只管單一次讀，慢吞吞的上游拖得過牆鐘；
+    # /v1/models 的錯被改寫成 502
+    server = _stub_upstream()
+    upstream = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        rushed = serve_transformers.Forwarder(upstream, "E0", stop_after=0.3, workers=2)
+        started = time.monotonic()
+        assert rushed._send("/never", None) == (0, None)  # 0.3 秒到期：等到期就回，不是墊到 1 秒
+        assert 0.25 < time.monotonic() - started < 0.9
+        trickled = serve_transformers.Forwarder(upstream, "E0", stop_after=1.0, workers=2)
+        started = time.monotonic()
+        assert trickled.handle({"messages": []}) == trickled.wall_clock_error()  # 回應收到一半就到期
+        assert time.monotonic() - started < 2.5  # 全部收完要 3.5 秒
+        missing = serve_transformers.Forwarder(upstream, "E0", stop_after=None, workers=1)
+        assert missing.models()[0] == 404  # 上游的 HTTP 狀態原樣回，不改寫成 502
+        for forwarder in (rushed, trickled, missing):
+            forwarder.pool.shutdown()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 _FAKE_SERVER = r"""
 import json, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
