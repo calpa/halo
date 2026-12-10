@@ -16,7 +16,7 @@
 #   EVAL_ATTENTION  先試這一種 attention（flash_attention_2 或 sdpa），不行再換；實際用到的寫進 limits.json 跟 protocol。
 #   EVAL_WORKERS / EVAL_BATCH / EVAL_SLOTS  沒給就照啟動時的顯示記憶體算（伺服器把選到的值印出來、寫進 limits.json）。
 #   EVAL_OUT        輸出目錄的根；每一輪開一個唯一的子目錄（run-時間-亂數）。沒給就用系統暫存（$TMPDIR，沒有就是 /tmp）。
-#                   不退到 repo 底下（規則：輸出要在 repo 以外）；兩個都不能寫才退出 1。
+#                   不退到 repo 底下（規則：輸出要在 repo 以外）；EVAL_OUT 或 TMPDIR 指到 repo 裡的不收；兩個都不能用就退出 1。
 #   EVAL_HARD_AFTER_S / EVAL_TERM_GRACE_S  硬殺在啟動以後滿幾秒（預設牆鐘加 300）、TERM 以後再等幾秒就 KILL（預設 10）；給測試縮短用。
 # stdout 的第一行是給評審看的（幾列沒跑完、原因是什麼），接著是 halo 載自哪裡、總結的 JSON；評測自己的輸出都在那一輪
 # 目錄的 run.log。沒跑完的列不算失敗：退出碼是 0。評測自己沒跑完（非 0 退出）才退出 1。
@@ -40,22 +40,33 @@ else
   SEED_ARGS=()
 fi
 
-choose_root () {   # 印出選中的目錄跟它的來源；兩個都不能寫回傳 1
-  local candidate path reason
+choose_root () {   # 印出選中的目錄跟它的來源；不能寫的、在 repo 裡的都不收，兩個都不能用回傳 1
+  local candidate path reason repo resolved created
+  repo="$(pwd -P)"   # 這一支腳本在 repo 的根目錄下跑（上面 cd 過）；符號連結也解析掉
   for candidate in "${EVAL_OUT:-}（EVAL_OUT 指定的）" "${TMPDIR:-/tmp}/evidencego-judge（系統暫存）"; do
     path="${candidate%（*}"
     reason="${candidate#*（}"
     reason="${reason%）}"
+    created=""
     [ -n "$path" ] || continue
-    if mkdir -p "$path" 2>/dev/null && [ -w "$path" ]; then
-      echo "$path|$reason"
-      return 0
+    [ -e "$path" ] || created=1
+    if ! mkdir -p "$path" 2>/dev/null || [ ! -w "$path" ]; then
+      continue
     fi
+    resolved="$(cd "$path" 2>/dev/null && pwd -P)" || resolved="$path"
+    case "$resolved" in
+      "$repo"|"$repo"/*)   # 規則：輸出要在 repo 以外。EVAL_OUT 指到 repo 裡、TMPDIR 在 repo 裡，都不收
+        [ -z "$created" ] || rmdir "$path" 2>/dev/null || true   # 剛剛建立的空目錄收回去
+        echo "[judge] ${reason}（${path}）在 repo 裡，不收" >&2
+        continue ;;
+    esac
+    echo "$path|$reason"
+    return 0
   done
   return 1
 }
 
-CHOSEN="$(choose_root)" || { echo "[judge] 輸出目錄兩個都不能寫（EVAL_OUT 指定的、系統暫存）" >&2; exit 1; }
+CHOSEN="$(choose_root)" || { echo "[judge] 輸出目錄兩個都不能用（EVAL_OUT 指定的、系統暫存）：不能寫，或在 repo 裡" >&2; exit 1; }
 RUN="$(mktemp -d "${CHOSEN%%|*}/run-$(date +%Y%m%d-%H%M%S)-XXXXXX")"   # 原子地建立：兩個容器共用同一個根目錄也不會撞
 exec 3>&1                                   # 3 是原本的 stdout：最後要給評審看的從這裡出去
 exec > "$RUN/run.log" 2>&1                 # 其餘的輸出都進 run.log

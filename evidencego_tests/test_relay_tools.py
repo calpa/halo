@@ -885,6 +885,18 @@ def test_eval_in_hopper_writes_outside_the_repo_when_eval_out_is_not_set(tmp_pat
     assert (run / "summary.txt").is_file() and str(run) in done.stdout  # 摘要的最後一行告訴評審輸出在哪裡
 
 
+def test_eval_in_hopper_refuses_output_locations_that_resolve_inside_the_repo(tmp_path: Path) -> None:
+    # Sol 的審查：EVAL_OUT 指到 repo 裡（例如 .）、或 TMPDIR 在 repo 裡時，輸出還是會落在 repo。候選路徑先解析，在 repo 裡的不收
+    root = tmp_path / "inside-out"  # repo 的副本（_dry_run 會在這裡放一份 evidencego/）
+    done = _dry_run(tmp_path, "inside-out", EVAL_OUT=str(root / "eval-output"), TMPDIR=str(tmp_path / "tmp"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "EVAL_OUT 指定的" in done.stderr and "在 repo 裡，不收" in done.stderr
+    assert not (root / "eval-output").exists()  # 剛建立的空目錄收回去了
+    assert list((tmp_path / "tmp" / "evidencego-judge").glob("run-*"))  # 退到系統暫存
+    both = _dry_run(tmp_path, "both-inside", EVAL_OUT=".", TMPDIR=str(tmp_path / "both-inside" / "tmp"))
+    assert both.returncode == 1 and "兩個都不能用" in both.stderr  # 兩個都在 repo 裡：寧可退出 1
+
+
 def _is_running(pid: int) -> bool:
     """這個 pid 還在跑嗎：看 ps 的狀態，殭屍（Z）算已經走了；沒有 ps 的時候退回 os.kill(pid, 0)。"""
     try:
