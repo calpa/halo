@@ -431,12 +431,11 @@ class Engine(Deadline):
             if stop is None:
                 continue
             kept = group.tokens[row][:stop]
-            if self.expired():  # 放進佇列以前再查一次：到期那一刻還在生的，回 400、不回 200
-                break
             text = self.tokenizer.decode(kept, skip_special_tokens=True)
-            group.items[row]["reply"].put(
-                (200, completion(group.items[row]["body"], text, kept, group.prompt_tokens[row]))
-            )
+            response = completion(group.items[row]["body"], text, kept, group.prompt_tokens[row])
+            if self.expired():  # 回應組好以後才查：decode 跟組回應跨過期限的那一筆也回 400，不放行 200
+                break
+            group.items[row]["reply"].put((200, response))
             group.waiting.remove(row)
         if self.expired():
             self.refuse([group.items[row] for row in group.waiting])
@@ -557,7 +556,7 @@ class Engine(Deadline):
             self.waiters.add(reply)
         self.pending.put({"body": body, "reply": reply})
         try:
-            return reply.get(timeout=self.bounded(patience))
+            status, payload = reply.get(timeout=self.bounded(patience))
         except queue.Empty:
             if not self.alive:
                 return 503, {"error": {"message": "worker 停了"}}
@@ -569,6 +568,9 @@ class Engine(Deadline):
         finally:
             with self.lock:
                 self.waiters.discard(reply)
+        if status == 200 and self.expired():  # 回傳以前再查一次：排隊等到的 200 已經過期，就不放行
+            return self.wall_clock_error()
+        return status, payload
 
 
 class Forwarder(Deadline):

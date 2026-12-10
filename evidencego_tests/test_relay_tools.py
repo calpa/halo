@@ -9,6 +9,7 @@ import socket
 import subprocess
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -446,6 +447,50 @@ def test_transformers_server_never_answers_200_for_a_segment_that_comes_back_aft
     group = _batch(2)
     engine.advance(group)
     assert _statuses(group) == [400, 400] and group.waiting == []
+
+
+class _Rows:
+    def __init__(self, rows: list[list[int]]) -> None:
+        self.rows = rows
+
+    def __getitem__(self, item) -> "_Rows":
+        return _Rows([row[item[1].start or 0 :] for row in self.rows])
+
+    def tolist(self) -> list[list[int]]:
+        return self.rows
+
+
+def test_transformers_server_checks_the_deadline_again_after_building_the_response() -> None:
+    # Sol 的審查：到期的那一段如果 decode（或組回應）跨過期限，1808a838 還是回 200。回應組好以後才查，過期就回 400
+    clock = _Clock(59.9)
+    engine = _engine_without_a_model(clock, stop_after=1.0)  # 60.9 秒到期
+    engine.torch = types.SimpleNamespace(cat=lambda parts, dim: None, ones_like=lambda fresh, dtype: None)
+    engine.generate = lambda group, **inputs: types.SimpleNamespace(
+        sequences=_Rows([[9, 9, 9, 9, 1, 2, 3, 151645]]), past_key_values=None
+    )  # 59.9 秒生回來、還沒過期；提示 4 個 token 之後是新的 4 個，最後一個是結束的 token
+    engine.tokenizer = types.SimpleNamespace(  # decode 走到一半就到期
+        decode=lambda kept, skip_special_tokens: (setattr(clock, "now", 61.0), "好的")[1], pad_token_id=0
+    )
+    group = serve_transformers.Batch(  # ids 要有 shape（提示 4 個 token），mask 要有 dtype
+        [{"body": {"temperature": 0, "max_tokens": 32}, "reply": queue.Queue(maxsize=1)}],
+        types.SimpleNamespace(shape=[1, 4]),
+        types.SimpleNamespace(dtype=None),
+        [4],
+    )
+    engine.advance(group)
+    assert _statuses(group) == [400] and group.waiting == []
+    # handle 回傳以前也查：排隊的請求在到期的那一刻才等到 200，改回 400
+    late = _engine_without_a_model(clock, stop_after=1.0)
+
+    def answer_at_the_deadline() -> None:
+        while not late.waiters:  # 等它登記
+            time.sleep(0.01)
+        clock.now = 62.5
+        for reply in list(late.waiters):
+            reply.put((200, {"ok": True}))
+
+    threading.Thread(target=answer_at_the_deadline, daemon=True).start()
+    assert late.handle({"messages": []}) == late.wall_clock_error()
 
 
 def test_transformers_server_does_not_start_the_second_slot_once_the_deadline_passes() -> None:
