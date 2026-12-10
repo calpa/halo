@@ -580,6 +580,55 @@ def test_transformers_server_rejects_bad_sampling_parameters_without_touching_th
     forward.pool.shutdown()
 
 
+def test_transformers_server_rejects_values_it_cannot_convert_and_never_lets_one_kill_the_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Sol 的審查：top_k 給 10 的 400 次方過得了 1808a838 的驗證，換算成 float 時丟例外，worker 跟著死、大家變 503
+    fine = {"temperature": 0.7, "top_p": 0.95, "top_k": -1, "min_p": 0.0, "repetition_penalty": 1.0, "messages": []}
+    for broken in (
+        {"top_k": 10**400},
+        {"temperature": 10**400},
+        {"temperature": float("nan")},
+        {"top_p": float("inf")},
+        {"repetition_penalty": float("nan")},
+        {"temperature": 1001},
+        {"top_k": -2},
+        {"max_tokens": float("inf")},
+        {"max_tokens": float("nan")},  # max_tokens 給 0 仍然是「沒給」（跟以前一樣）
+    ):
+        assert serve_transformers.sampling_problem({**fine, **broken}) is not None, broken
+    # 換算本身不丟例外：換算不了的當作沒帶，數值夾在上下限裡（HTTP 那一層已經擋掉，這裡是不讓 worker 死的最後一道）
+    assert serve_transformers.sampling_kwargs([{**fine, "temperature": 10**400}]) == {"do_sample": False}
+    assert serve_transformers.sampling_kwargs([{**fine, "top_k": 10**400, "top_p": 3}]) == {
+        "do_sample": True,
+        "temperature": 0.7,
+        "top_p": 1.0,
+        "min_p": 0.0,
+        "repetition_penalty": 1.0,
+    }
+    engine = _engine_without_a_model(_Clock(0.0), stop_after=None)
+    status, payload = engine.handle({**fine, "top_k": 10**400})
+    assert (status, payload["error"]["type"]) == (400, "invalid_request") and len(engine.pending) == 0
+    for bad_timeout in ({"timeout": float("nan")}, {"timeout": float("inf")}, {"timeout": -5}, {"timeout": 10**400}):
+        assert engine.handle({"messages": [], **bad_timeout})[0] == 400, bad_timeout
+    # 萬一有換算會丟例外的請求已經在佇列裡：只回它 400，別的照常，worker 不死
+    original = serve_transformers.sampling_key
+
+    def raising(body: dict) -> tuple:
+        if body.get("top_k") == 10**400:
+            raise OverflowError("int too large to convert to float")
+        return original(body)
+
+    monkeypatch.setattr(serve_transformers, "sampling_key", raising)
+    poison = {"body": {**fine, "top_k": 10**400}, "reply": queue.Queue(maxsize=1)}
+    good = {"body": dict(fine), "reply": queue.Queue(maxsize=1)}
+    engine.pending.put(poison)
+    engine.pending.put(good)
+    assert engine.pending.take(original(fine), timeout=0) is good  # 挑同批的時候跳過它，不丟例外
+    engine.tick([])  # 輪到它開頭的那一批：只回它 400
+    assert poison["reply"].get_nowait()[0] == 400 and len(engine.pending) == 0
+
+
 def test_the_forwarder_turns_upstream_failures_into_structured_502s_and_never_sends_after_the_deadline() -> None:
     nobody = serve_transformers.Forwarder(
         "http://127.0.0.1:9", "E0", stop_after=None, workers=1, served_name="s"

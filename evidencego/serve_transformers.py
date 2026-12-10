@@ -52,6 +52,16 @@ TEMPLATE_SHA256 = "64f85b198065"
 TOOL_CALL = re.compile(r"<tool_call>(.*?)</tool_call>|<tool_call>(.*)", re.S)
 TOOL_CALL_START = "<tool_call>"
 SAMPLING_KEYS = ("top_p", "top_k", "min_p", "repetition_penalty")
+# 取樣參數的上下限：驗證跟換算都用這一份。float 裝不下的整數（top_k 給 10 的 400 次方）、NaN、無限大在 HTTP 那一層就回 400，
+# 換算的時候才不會丟例外、讓 worker 跟著死（Sol 的審查）
+SAMPLING_BOUNDS = {
+    "temperature": (0.0, 1000.0),
+    "top_p": (0.0, 1.0),
+    "min_p": (0.0, 1.0),
+    "repetition_penalty": (1e-6, 1000.0),
+}
+TOP_K_MAX = 2**31 - 1
+MAX_TOKENS_MAX = 2**31 - 1
 WALL_CLOCK = "wall_clock"
 END_TOKENS = (151645, 151643)  # <|im_end|> 跟 <|endoftext|>：模型 generation_config 的兩個 eos
 # 一列最壞的情況：提示加上 2048 個新生成的 token，留 8192 個 token 的 KV；KV 最多用到顯示記憶體的這個比例
@@ -70,21 +80,55 @@ def check_template() -> str:
     return text
 
 
+def _finite_number(value: object) -> float | None:
+    """是數字（bool 不算）、換算成 float 不溢位、而且是有限的，才回那個 float；別的回 None。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _clamp(value: float, bounds: tuple[float, float]) -> float:
+    return min(max(value, bounds[0]), bounds[1])
+
+
+def patience_of(body: dict) -> float | None:
+    """請求自己的逾時（秒）：沒給是 600；不是正的有限數字回 None（這一筆回 400）。"""
+    value = body.get("timeout")
+    if not value:
+        return 600.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
 def sampling_kwargs(bodies: list[dict]) -> dict:
     """跟 vLLM 一樣：請求有帶的取樣參數照請求，沒帶的不傳（transformers 會讀模型的 generation_config）；溫度 0 是貪心。
 
     Halo 的評測每個請求都送 temperature、top_p 0.95、top_k -1、min_p 0.0、repetition_penalty 1.0。一批用第一個要取樣的
-    請求的參數。
+    請求的參數。數值夾在 SAMPLING_BOUNDS 裡，換算不了的當作沒帶：這個函式不丟例外（HTTP 那一層已經擋掉不合法的）。
     """
     sampled = [body for body in bodies if body.get("temperature") not in (None, 0)]
     if not sampled:
         return {"do_sample": False}
     body = sampled[0]
-    kwargs = {"do_sample": True, "temperature": float(body["temperature"])}
+    temperature = _finite_number(body["temperature"])
+    if temperature is None:  # 換算不了的溫度：當作貪心
+        return {"do_sample": False}
+    kwargs = {"do_sample": True, "temperature": _clamp(temperature, SAMPLING_BOUNDS["temperature"])}
     for key in SAMPLING_KEYS:
-        if body.get(key) is not None:
-            value = float(body[key])
-            kwargs[key] = 0 if key == "top_k" and value <= 0 else value  # transformers 的 top_k 0 是關掉
+        number = None if body.get(key) is None else _finite_number(body[key])
+        if number is None:
+            continue
+        if key == "top_k":
+            kwargs[key] = 0 if number <= 0 else min(int(number), TOP_K_MAX)  # transformers 的 top_k 0 是關掉
+        else:
+            kwargs[key] = _clamp(number, SAMPLING_BOUNDS[key])
     return kwargs
 
 
@@ -163,26 +207,40 @@ def sampling_key(body: dict) -> tuple:
     return tuple(sorted(sampling_kwargs([body]).items()))
 
 
+def _same_sampling(body: dict, key: tuple) -> bool:
+    """這一筆的取樣參數跟這一批一樣嗎；換算失敗的不跟任何一批同批（留在佇列裡，輪到它開頭的那一批時回 400）。"""
+    try:
+        return sampling_key(body) == key
+    except Exception:
+        return False
+
+
 def sampling_problem(body: dict) -> str | None:
-    """請求的取樣參數不合法就回一句原因（這一筆回 400），不讓它進到湊批把 worker 弄死、全部變 503。"""
-    for key in ("temperature", "top_p", "min_p", "repetition_penalty", "top_k"):
+    """請求的取樣參數不合法就回一句原因（這一筆回 400），不讓它進到湊批把 worker 弄死、全部變 503。
+
+    要是有限的數字（float 裝不下的整數、NaN、無限大都不行）、在 SAMPLING_BOUNDS 的上下限裡；max_tokens 是 1 到 MAX_TOKENS_MAX 的整數。
+    """
+    for key, (low, high) in SAMPLING_BOUNDS.items():
         value = body.get(key)
-        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
-            return f"{key} 要是數字，收到 {type(value).__name__}"
-    if body.get("temperature") is not None and body["temperature"] < 0:
-        return "temperature 不能是負的"
-    for key in ("top_p", "min_p"):
-        if body.get(key) is not None and not 0 <= body[key] <= 1:
-            return f"{key} 要在 0 到 1 之間"
-    if body.get("top_k") is not None and isinstance(body["top_k"], float) and not body["top_k"].is_integer():
-        return "top_k 要是整數"
-    if body.get("repetition_penalty") is not None and body["repetition_penalty"] <= 0:
-        return "repetition_penalty 要大於 0"
+        if value is None:
+            continue
+        number = _finite_number(value)
+        if number is None:
+            return f"{key} 要是有限的數字，收到 {value!r:.40}"
+        if not low <= number <= high:
+            return f"{key} 要在 {low:g} 到 {high:g} 之間"
+    top_k = body.get("top_k")
+    if top_k is not None:
+        number = _finite_number(top_k)
+        if number is None or number != int(number):
+            return "top_k 要是整數"
+        if not -1 <= number <= TOP_K_MAX:
+            return f"top_k 要是 -1（關掉）或 0 到 {TOP_K_MAX} 之間的整數"
     try:
         cap = int(body.get("max_tokens") or 512)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "max_tokens 要是整數"
-    if cap <= 0:
+    if not 0 < cap <= MAX_TOKENS_MAX:
         return "max_tokens 要大於 0"
     if not isinstance(body.get("messages"), list):
         return "messages 要是陣列"
@@ -210,7 +268,7 @@ class Pending:
             deadline = None if timeout is None else time.monotonic() + timeout
             while True:
                 for index, item in enumerate(self.items):
-                    if key is None or sampling_key(item["body"]) == key:
+                    if key is None or _same_sampling(item["body"], key):
                         del self.items[index]
                         return item
                 if deadline is not None and deadline <= time.monotonic():
@@ -462,7 +520,14 @@ class Engine(Deadline):
 
     def gather(self, pending: list[dict], wait_s: float) -> None:
         """把取樣參數一樣的請求湊成一批，最多等 wait_s 秒；參數不一樣的留在佇列裡給下一批。"""
-        key = sampling_key(pending[0]["body"])
+        try:
+            key = sampling_key(pending[0]["body"])
+        except Exception as error:  # 這一筆的取樣參數換算失敗：只回它 400，worker 活著
+            self.answer(
+                pending, 400, {"error": {"type": "invalid_request", "message": f"取樣參數不合法：{error!r}"[:200]}}
+            )
+            pending.clear()
+            return
         deadline = self.clock() + wait_s
         while len(pending) < self.batch and not self.expired():
             item = self.pending.take(key, timeout=max(0.0, deadline - self.clock()))
@@ -473,6 +538,8 @@ class Engine(Deadline):
     def admit(self, active: list[Batch], pending: list[dict]) -> None:
         """把湊好的一批開始生：到期就回 400；tokenize 或搬上 CUDA 丟例外的時候，這一批回 500，worker 活著。"""
         self.gather(pending, self.wait_s)
+        if not pending:  # 湊批的時候換算失敗，已經回掉了
+            return
         if self.expired():
             self.refuse(pending)
             return
@@ -544,10 +611,9 @@ class Engine(Deadline):
         problem = sampling_problem(body)
         if problem:
             return 400, {"error": {"type": "invalid_request", "message": problem}}
-        try:
-            patience = float(body.get("timeout") or 600)
-        except (TypeError, ValueError):
-            return 400, {"error": {"type": "invalid_request", "message": "timeout 要是秒數"}}
+        patience = patience_of(body)
+        if patience is None:
+            return 400, {"error": {"type": "invalid_request", "message": "timeout 要是正的秒數"}}
         reply: queue.Queue = queue.Queue(maxsize=1)
         with self.lock:
             if not self.alive:
@@ -667,10 +733,9 @@ class Forwarder(Deadline):
         problem = sampling_problem(body)
         if problem:
             return 400, {"error": {"type": "invalid_request", "message": problem}}
-        try:
-            patience = float(body.get("timeout") or 600)
-        except (TypeError, ValueError):
-            return 400, {"error": {"type": "invalid_request", "message": "timeout 要是秒數"}}
+        patience = patience_of(body)
+        if patience is None:
+            return 400, {"error": {"type": "invalid_request", "message": "timeout 要是正的秒數"}}
         if self.expired():
             return self.wall_clock_error()
         future = self.pool.submit(self._send, "/v1/chat/completions", {**body, "model": self.served_name})
