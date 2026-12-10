@@ -797,9 +797,9 @@ HTTPServer(("127.0.0.1", int(value("--port"))), Handler).serve_forever()
 
 _FAKE_EVAL = r"""#!/usr/bin/env bash
 # 假的 eval_e0_e1.sh：記下參數，寫出評測會寫的軌跡檔（兩列寫完、一列被牆鐘停下來）
-out=""; seed=""; temperature="0"; all_args="$*"
+out=""; seed=""; temperature="0"; arm=""; prefix=""; all_args="$*"
 while [ $# -gt 0 ]; do
-  case "$1" in --out) out="$2"; shift ;; --seeds) seed="$2"; shift ;; --temperature) temperature="$2"; shift ;; esac
+  case "$1" in --out) out="$2"; shift ;; --seeds) seed="$2"; shift ;; --temperature) temperature="$2"; shift ;; --arm) arm="$2"; shift ;; --prefix) prefix="$2"; shift ;; esac
   shift
 done
 printf '%s\n' "$all_args" > "$out/eval-args.txt"
@@ -809,7 +809,9 @@ if [ "${FAKE_EVAL_HANG:-}" = 1 ]; then   # 像卡住的評測：兩個會聽 TER
   jobs -p > "$out/hung-pids.txt"
   wait
 fi
-stem="$out/e0-$([ "$temperature" = 0 ] && echo "t0-$seed" || echo "$seed")"
+# 檔名照真的 eval_e0_e1.sh：前綴從 --prefix，不然從 --arm（E2b → e2），都沒有就是 e0；溫度帶在名字裡（-t0、-t0.7）
+[ -n "$prefix" ] || prefix="e$([ -n "$arm" ] && echo "${arm:1:1}" || echo 0)"
+stem="$out/$prefix-t$temperature-$seed"
 printf '%s\n' '{"rollout": {"max_tokens": 2048, "temperature": '"$temperature"', "top_p": 0.95, "top_k": -1, "min_p": 0.0, "repetition_penalty": 1.0}}' \
   '{"id": "a", "group": "normal", "reward": 2.0, "success": true}' \
   '{"id": "b", "group": "normal", "reward": 1.0, "success": false}' \
@@ -967,6 +969,31 @@ def test_eval_in_hopper_names_the_measured_model_on_the_first_line_and_in_run_lo
     assert plain.stdout.splitlines()[0].startswith(
         "量的是 模型 /models/e2b（沒有 revision：本機路徑，或伺服器沒有寫）、溫度 0（貪心，沒有取樣的種子）：1 列沒跑完"
     )
+
+
+def test_eval_in_hopper_passes_the_arm_unless_the_base_model_is_given_by_name(tmp_path: Path) -> None:
+    # 提交的 run.command 跟評審跑的 eval_command 都沒有帶 arm。以前預設 E0，別的權重一啟動就被 eval_e0_e1.sh 擋下
+    # （退出 2：「--model 不是原始模型，一定要給 --arm」）：匿名跑的那兩支就是這樣死的。現在沒給就照模型。
+    base = "Qwen/Qwen3-4B-Instruct-2507"
+
+    def arm_of(name: str) -> list[str]:
+        arguments = _eval_args(tmp_path, name)
+        return [arguments[arguments.index("--arm") + 1]] if "--arm" in arguments else []
+
+    by_name = _dry_run(tmp_path, "by-name", EVAL_MODEL=base)
+    assert by_name.returncode == 0, by_name.stdout + by_name.stderr
+    assert arm_of("by-name") == []  # 維持不帶：跟以前 E0 那些輪一樣
+    submitted = _dry_run(tmp_path, "submitted", EVAL_MODEL="calpaliu/evidencego-e2b-qwen3-4b")
+    assert submitted.returncode == 0, submitted.stdout + submitted.stderr
+    assert arm_of("submitted") == ["E2b"]
+    cached = _dry_run(
+        tmp_path, "cached", EVAL_MODEL="/cache/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/abc123"
+    )
+    assert cached.returncode == 0, cached.stdout + cached.stderr
+    assert arm_of("cached") == ["E0"]  # 原始模型給路徑：要帶 --arm E0 才過得了那道守衛
+    explicit = _dry_run(tmp_path, "explicit", EVAL_MODEL=base, EVAL_ARM="E1")
+    assert explicit.returncode == 0, explicit.stdout + explicit.stderr
+    assert arm_of("explicit") == ["E1"]  # 明給的優先
 
 
 def test_loaded_revision_reads_the_commit_from_the_cache_and_is_none_for_a_local_path(tmp_path: Path) -> None:

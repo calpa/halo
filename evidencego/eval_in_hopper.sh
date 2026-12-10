@@ -8,7 +8,7 @@
 #   EVAL_MODEL      模型：Hub 的 repo 或路徑。預設 Qwen/Qwen3-4B-Instruct-2507。
 #   EVAL_SEED       有給：溫度 0.7，seed 當輸出檔名跟 protocol 裡的名字。伺服器啟動的時候下這個種子；一批一起生，
 #                   沒辦法逐請求下種子，所以每一輪是獨立的抽樣，跟主表的三個 seed 一樣不能重現。
-#   EVAL_ARM        arm 的名字，寫進輸出檔名跟 protocol。預設 E0；不是原始模型一定要給（例如 E2b）。
+#   EVAL_ARM        arm 的名字，寫進輸出檔名跟 protocol。沒給就照模型：原始模型是 E0，別的權重是 E2b（E1 要明給）。
 #   EVAL_DATA       評測的資料。沒給就是 repo 的 evidencego_data/test.jsonl（沒有就產生，核 sha256）。
 #   EVAL_BASE_URL   有值就經我們的轉送用那個端點（主辦自己用 vLLM 服務的時候）：不載模型、只轉送，牆鐘一樣（到期回 400）。
 #   EVAL_SERVED_NAME 上游真正的模型名稱（本機路徑或別名）。請求的 model 換成它；預設跟 EVAL_MODEL 一樣。
@@ -27,7 +27,16 @@ cd "$(dirname "$0")/.."
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" OPENAI_API_KEY=local
 MODEL="${1:-${EVAL_MODEL:-Qwen/Qwen3-4B-Instruct-2507}}"
 GIVEN_SEED="${2:-${EVAL_SEED:-}}"
-ARM="${EVAL_ARM:-E0}"
+BASE_MODEL="Qwen/Qwen3-4B-Instruct-2507"
+# 沒給 arm 就照模型：原始模型（名稱，或快取目錄那種帶著名字的路徑）是 E0，別的權重是 E2b。eval_e0_e1.sh 擋得掉「不是原始
+# 模型卻沒給 --arm」；提交的 run.command 跟評審跑的 eval_command 都沒有帶 arm，預設成 E0 會讓別的權重一啟動就退出 2。
+ARM="${EVAL_ARM:-}"
+if [ -z "$ARM" ]; then
+  case "$MODEL" in
+    "$BASE_MODEL"|*[Qq]wen3-4[Bb]-[Ii]nstruct-2507*) ARM=E0 ;;
+    *) ARM=E2b ;;
+  esac
+fi
 BUDGET_S="${EVAL_BUDGET_S:-1320}"   # 伺服器的牆鐘，從指令啟動算；到期以後評測收到 400 自己結束，總結跟收尾留 5 分鐘以上
 ROWS="${EVAL_ROWS:-300}"
 PORT="${EVAL_PORT:-8000}"
@@ -167,10 +176,14 @@ if [ -z "${EVAL_BASE_URL:-}" ]; then
   WORKERS="${EVAL_WORKERS:-$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['rows_total'])" "$RUN/limits.json" 2>/dev/null || echo 32)}"
 fi
 
-ARM_ARGS=()
-[ "$ARM" = E0 ] || ARM_ARGS=(--arm "$ARM")
-PREFIX=e0
-[ "$ARM" = E0 ] || PREFIX="e${ARM:1:1}"
+# --arm 一定給得到：別的權重不給會被 eval_e0_e1.sh 擋下，原始模型給路徑的時候也一樣。只有「原始模型、給名稱」維持不帶
+# （protocol 裡的 arm 跟以前 E0 那些輪一樣是空的）。
+if [ "$ARM" = E0 ] && [ "$MODEL" = "$BASE_MODEL" ]; then
+  ARM_ARGS=()
+else
+  ARM_ARGS=(--arm "$ARM")
+fi
+PREFIX="e${ARM:1:1}"
 STATUS=0
 # 硬殺的外層上限：牆鐘加 5 分鐘。不用 timeout 指令（評審的環境不一定有，macOS 就沒有），自己看時鐘。
 # 評測放在它自己的 process group 裡（set -m 只在啟動它的時候開）：硬殺的時候連它底下的 python 一起，先 TERM、
@@ -212,8 +225,8 @@ if [ "$STATUS" != 0 ]; then
   exit 1
 fi
 
-STEM="$RUN/$PREFIX-t0-$SEED"
-[ -z "$GIVEN_SEED" ] || STEM="$RUN/$PREFIX-$SEED"
+STEM="$RUN/$PREFIX-t0-$SEED"   # 沒給 seed：溫度 0，eval_e0_e1.sh 的檔名帶 -t0
+[ -z "$GIVEN_SEED" ] || STEM="$RUN/$PREFIX-t0.7-$SEED"   # 有 seed：溫度 0.7，檔名帶 -t0.7（跟 eval_e0_e1.sh 的 TAG 一樣）
 python -m evidencego.judge_summary "$STEM.jsonl" --budget-s "$BUDGET_S" --expect-rows "$ROWS" > "$RUN/summary.txt"
 {
   echo "量的是 ${MEASURED}：$(head -n 1 "$RUN/summary.txt")"
