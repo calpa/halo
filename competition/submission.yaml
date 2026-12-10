@@ -66,7 +66,7 @@ base_commit: "d18283633f241412d888c2d9a3c3858698be38bd"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
+  command: "bash evidencego/eval_in_hopper.sh calpaliu/evidencego-e2b-qwen3-4b 20261209"       # ONE command that reproduces your result
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
@@ -181,7 +181,7 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: ["agent-docs/eval-results/cap2048-scores/", "agent-docs/eval-results/success-counts-20261210.md", "agent-docs/itsuki-e3-e4-negative-result-20261210.md", "agent-docs/devin/wp5-split-audit.md"]       # paths with logs, traces or profiles
+artifacts: ["agent-docs/eval-results/cap2048-scores/", "agent-docs/eval-results/success-counts-20261210.md", "agent-docs/e3-e4-negative-result-20261210.md", "agent-docs/devin/wp5-split-audit.md"]       # paths with logs, traces or profiles
 agents:             # coding agents used: - {name: "Claude Code", model: "..."}
   - {name: "omp", model: "zai/glm-5.4"}
   - {name: "Devin CLI", model: "SWE-2.1 High"}
@@ -208,11 +208,15 @@ notes: >-
   reward was 1.615 against 1.670 from vLLM. The declared hardware is H200, so a baseline rerun there is
   likely to have unfinished rows and to come out lower than our table; the submitted model is not affected
   (605 seconds).
-  TODO before the final submission (internal; remove this sentence block when done): run.command is empty
-  until the organizers say how the reproduce command applies to a custom environment that does not exist at
-  the base commit; run.minutes waits for the timing on the final commit; the checkpoint and the training data
-  (train.jsonl, sft.jsonl) are not uploaded yet and the eval dataset is private until the final submission;
-  finetune.post, writeup and builds_on are the participant's to fill.
+  run.command is the same script with the submitted model and the first evaluation seed. The environment is new,
+  so the script does not exist at the base commit; the comparison is the untrained base model, which the same
+  script scores when it is called with no model. finetune.eval_command takes the model as its first argument and
+  falls back to the EVAL_MODEL environment variable; with neither it scores Qwen/Qwen3-4B-Instruct-2507. The
+  second argument (or EVAL_SEED) is the evaluation seed; without it the run is at temperature 0.
+  TODO before the final submission (internal; remove this sentence block when done): run.minutes waits for the
+  timing on the final commit; the checkpoint and the training data (train.jsonl, sft.jsonl) are not uploaded yet
+  and the eval dataset is private until the final submission; finetune.post, writeup and builds_on are the
+  participant's to fill.
 limitations: >-
   Synthetic office-action sandbox with a 300-row test set; generalization covers held-out templates and name
   pools only. The gain sits in one family: task success@1 in insufficient_evidence goes from 0.1333 to

@@ -69,7 +69,7 @@ HOSTPORT="${VLLM//*\//}"
 TRAIN_SEED="${EVIDENCEGO_TRAIN_SEED:-20261207}"
 case "$TRAIN_SEED" in
   20261207) TRAIN_SHA="6a53be5289784bacb875a5ed1686a4b520df64a451ba8bc92a86029f7d7cf4ab" ;;
-  20261210) TRAIN_SHA="99275fb7d9090794fbbfa99010bf5786338e3399e0a25213c97c49221c0864fe" ;;  # miku 指定的第二批（E3 的探針用）
+  20261210) TRAIN_SHA="99275fb7d9090794fbbfa99010bf5786338e3399e0a25213c97c49221c0864fe" ;;  # 沙盒負責人指定的第二批（E3 的探針用）
   *) echo "[grpo] 不認識 EVIDENCEGO_TRAIN_SEED=${TRAIN_SEED}（目前釘了 20261207 跟 20261210）" >&2; exit 2 ;;
 esac
 if [ ! -s evidencego_data/train.jsonl ]; then

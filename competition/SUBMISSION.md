@@ -39,7 +39,7 @@ bash evidencego/eval_in_hopper.sh
 
 This is `finetune.eval_command`. It serves the model on transformers (the judges' image has no vLLM), runs Halo's evaluation on the 300 test rows and prints the summary. Without a second argument it runs at temperature 0; with a seed as the second argument it runs at temperature 0.7 with that seed. The model is the first argument or `EVAL_MODEL`. In the judges' image it stops generating 22 minutes after it starts and scores unfinished rows at 0.5. Measured there for 300 rows: H200 605 seconds and RTX PRO 6000 639 seconds on commit d90d03beb; RTX PRO 6000 666 seconds on commit 70bedec938 (sdpa).
 
-`run.command` is not filled in yet: it waits for the organizers to say how the reproduce command applies to a custom environment that does not exist at the base commit.
+`run.command` is the same script with the submitted model and the first evaluation seed, `bash evidencego/eval_in_hopper.sh calpaliu/evidencego-e2b-qwen3-4b 20261209`. The environment is new, so the script does not exist at the base commit; the comparison is the untrained base model, which the same command scores when it is called with no model.
 
 ## What it builds on
 

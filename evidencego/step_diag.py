@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""把 wrapper 記下來的每局診斷，算成探針事先登記的兩個數（miku，2026-12-09 23:25）。
+"""把 wrapper 記下來的每局診斷，算成探針事先登記的兩個數（沙盒負責人，2026-12-09 23:25）。
 
     python -m evidencego.step_diag RUN/step-diag.json.step1.json […]
 

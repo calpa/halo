@@ -748,7 +748,7 @@ def test_the_forwarder_is_bounded_by_the_absolute_wall_clock_and_keeps_the_upstr
         truncated = serve_transformers.Forwarder(upstream, "E0", stop_after=None, workers=1)
         answered = truncated._send(
             "/truncated-error", None
-        )  # 錯誤的本文被截斷：不丟例外，上游的狀態照樣回（miku 的審查）
+        )  # 錯誤的本文被截斷：不丟例外，上游的狀態照樣回（沙盒負責人的審查）
         assert answered[0] == 404 and answered[1]["error"]["type"] == "upstream"
         garbage = truncated._send("/garbage", None)  # 不是 HTTP 的回應：結構化的 502，不是例外
         assert garbage[0] == 502 and garbage[1]["error"]["type"] == "upstream"
@@ -932,7 +932,7 @@ def test_eval_in_hopper_forwards_to_the_organizers_endpoint_with_the_seed_protoc
 
 
 def test_eval_in_hopper_writes_outside_the_repo_when_eval_out_is_not_set(tmp_path: Path) -> None:
-    # 評審跑的是不帶環境變數的指令：輸出只能落在 EVAL_OUT 或系統暫存，不會長在 repo 裡（miku 1077）
+    # 評審跑的是不帶環境變數的指令：輸出只能落在 EVAL_OUT 或系統暫存，不會長在 repo 裡（沙盒負責人，bus 1077）
     done = _dry_run(tmp_path, "no-out", EVAL_OUT="", TMPDIR=str(tmp_path / "tmp"))
     assert done.returncode == 0, done.stdout + done.stderr
     assert not (tmp_path / "no-out" / "eval-output").exists()  # repo 的副本裡沒有長出 eval-output

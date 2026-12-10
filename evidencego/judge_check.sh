@@ -18,7 +18,7 @@
 set -uo pipefail
 cd /workspace
 export PYTHONPATH=/workspace OPENAI_API_KEY=local
-# 提交的模型是 E2b（miku 1077）：排練從 bucket 載併好的權重，評審那邊是公開的 repo
+# 提交的模型是 E2b（沙盒負責人，bus 1077）：排練從 bucket 載併好的權重，評審那邊是公開的 repo
 export EVAL_MODEL="${EVAL_MODEL:-/outputs/itsuki-e3/e2b-qwen3-4b-merged-20261209}" EVAL_ARM="${EVAL_ARM:-E2b}" EVAL_OUT="${EVAL_OUT:-/tmp/judge-runs}"
 # vLLM 對同一批留出集列、溫度 0 的軌跡（evidencego/eval_e0_e1.sh 的輸出）：E2b 的 e2-t0，1.994、0.927
 REFERENCE="${REFERENCE:-/outputs/itsuki-e3/e3-start-cap2048/e2-t0-20261209.jsonl}"

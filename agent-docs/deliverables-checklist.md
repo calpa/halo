@@ -53,11 +53,11 @@
 | `partner.url` | 看成果的網址，例如 demo。出處：`competition/submission.yaml` 第 124 行 | 空字串 | 只有報夥伴獎才需要 | 站長 |
 | `partner.video` | 影片網址。出處：`competition/submission.yaml` 第 125 行 | 空字串 | 只有報夥伴獎才需要 | 站長 |
 | `final_review` | 只有站長明示要送審才設 `true`；每軌道只審最後一個 public fork commit。出處：`competition/submission.yaml` 第 130–141 行、`AGENTS.md` 第 83 行 | 目前是 `false`，符合本工作包要求 | 最終前站長逐條聽完第 7 節後才決定 | 站長 |
-| `trajectories` | agent session logs；先掃 secret、redact、壓縮；超過 10 MB 放 Hugging Face 連結，小於 10 MB 可 commit。缺了只是失去「怎麼用 agents」相關軌道的資格，整份提交仍會受評。出處：`competition/submission.yaml` 第 142–151 行、`AGENTS.md` 第 107 行 | 空 list；目前沒有整理好的 sessions | TODO(優香)：盤點 Devin/itsuki/miku/其他 agents 的本件相關 sessions；掃 secret 後壓縮 | 優香協調，各 agent 提供 |
+| `trajectories` | agent session logs；先掃 secret、redact、壓縮；超過 10 MB 放 Hugging Face 連結，小於 10 MB 可 commit。缺了只是失去「怎麼用 agents」相關軌道的資格，整份提交仍會受評。出處：`competition/submission.yaml` 第 142–151 行、`AGENTS.md` 第 107 行 | 空 list；目前沒有整理好的 sessions | TODO(優香)：盤點所有 agents 的本件相關 sessions；掃 secret 後壓縮 | 優香協調，各 agent 提供 |
 | `builds_on` | 別人已公開且我們重用的工作；不能猜，要問站長。出處：`AGENTS.md` 第 81、200 行、`competition/submission.yaml` 第 152 行 | 空 list，尚未確認是「無」還是有依賴要列 | TODO(站長)：確認 Qwen 模型、Halo、其他公開方法或資料如何列 | 站長 |
 | `writeup` | Hugging Face Space 或 Lovable 的公開 writeup 網址；`final_review: true` 時必填，要保持上線到結果公布。出處：`competition/submission.yaml` 第 153–157 行 | 空字串；骨架在 `agent-docs/writeup-outline.md` | TODO(Devin)：成稿；TODO(站長)：建立公開 Space/Lovable 並貼網址 | Devin 草擬，站長公開 |
 | `artifacts` | logs、traces、profiles 的路徑；`result` 的 logs 要放在這裡列出的路徑。`*.log` 被 `.gitignore` 擋時要 `git add -f`。出處：`competition/submission.yaml` 第 158 行、`AGENTS.md` 第 78 行 | 空 list。目前只有 HF Jobs smoke 的文字紀錄 `agent-docs/itsuki-hf-jobs-smoke.md`，沒有正式 result logs | TODO(itsuki)：保存 eval/train logs、job ids、trajectory summaries；大檔放 HF，小檔進 repo | itsuki |
-| `agents` | 用過的 coding agents 與模型。出處：`competition/submission.yaml` 第 159 行、`AGENTS.md` 第 82 行 | 空 list | TODO(優香)：列 Devin 與模型、miku/itsuki 使用的 agent 與模型、其他人造工具 | 優香 |
+| `agents` | 用過的 coding agents 與模型。出處：`competition/submission.yaml` 第 159 行、`AGENTS.md` 第 82 行 | 空 list | TODO(優香)：列 Devin 跟其他席位使用的 agent 與模型、其他人造工具 | 優香 |
 | `notes` | 其他給評審的資訊。出處：`competition/submission.yaml` 第 160 行 | 空字串 | 可放兩段式方法的 config 對應、為何 `recipe` 只能指一份的限制 | Devin 草擬，站長定稿 |
 | `limitations` | 不適用處、成本、沒測什麼。出處：`competition/submission.yaml` 第 161 行 | 空字串 | 等結果後寫：合成沙盒、300 題、單模型、泛化與 regression 沒測到的範圍 | Devin 草擬，站長定稿 |
 | `extra.model` | 模型的 Hub ID，字串；同模型同 GPU 才互比。出處：`competition/submission.yaml` 第 162–165 行、`AGENTS.md` 第 55 行 | 有，`Qwen/Qwen3-4B-Instruct-2507` | 無 | 已填 |
@@ -93,7 +93,7 @@
 
 ## 20261210 的狀況（優香）
 
-`competition/submission.yaml` 跟 `competition/SUBMISSION.md` 已經照「E2b 受評、原始模型當對照」填好（miku 決定，站長還要確認）；`final_review` 仍是 `false`。`result` 的 headline 是 task success@1，0.0778 對 0.1356（三個評測 seed 各一輪；miku 看過結果以後定的，事先登記的門檻是定在 Halo 總獎勵上，1.5110 對 1.5175 在 `points` 裡，limitations 有寫）；`points` 有 14 個：逐 seed 的獎勵、success@1、溫度 0 那一輪、逐家族的 success@1、E1 這個參考 arm，跟 E4 的留出集。數字是優香從逐列分數檔重算的（`agent-docs/eval-results/cap2048-scores/`，九個檔各 300 列），跟 `agent-docs/itsuki-e3-e4-negative-result-20261210.md` 的正式表一致；寫進 manifest 的是四位小數，沒有往有利的方向捨入（E0 的平均是 1.510964，寫 1.5110；先用四位小數的逐 seed 值再平均會得到 1.5109，那是不對的）。成功局數的來源檔是 `agent-docs/eval-results/success-counts-20261210.md`（`success_counts.py` 印出來的）。notes 跟 limitations 也寫明了：宣告的硬體是 H200；留出集、溫度 0 的那一次計時裡，原始模型在 H200 上 300 列跑不完（1446 秒對 1440 秒的牆鐘、6 列被停下），所以評審在 H200 重跑基線很可能會有沒跑完的列、每列算 0.5，量到的基線比我們表上的低（證據只有這一次，評審跑的是測試集、帶 seed 的 0.7，所以寫 likely，不寫成一定）；交的 E2b 不受影響。那支 E0 計時的四個數（1446 秒、6 列、1.615、0.143）的 job 結果還要放進 kb 的 writeup-sources。
+`competition/submission.yaml` 跟 `competition/SUBMISSION.md` 已經照「E2b 受評、原始模型當對照」填好（沙盒負責人決定，站長還要確認）；`final_review` 仍是 `false`。`result` 的 headline 是 task success@1，0.0778 對 0.1356（三個評測 seed 各一輪；沙盒負責人看過結果以後定的，事先登記的門檻是定在 Halo 總獎勵上，1.5110 對 1.5175 在 `points` 裡，limitations 有寫）；`points` 有 14 個：逐 seed 的獎勵、success@1、溫度 0 那一輪、逐家族的 success@1、E1 這個參考 arm，跟 E4 的留出集。數字是優香從逐列分數檔重算的（`agent-docs/eval-results/cap2048-scores/`，九個檔各 300 列），跟 `agent-docs/e3-e4-negative-result-20261210.md` 的正式表一致；寫進 manifest 的是四位小數，沒有往有利的方向捨入（E0 的平均是 1.510964，寫 1.5110；先用四位小數的逐 seed 值再平均會得到 1.5109，那是不對的）。成功局數的來源檔是 `agent-docs/eval-results/success-counts-20261210.md`（`success_counts.py` 印出來的）。notes 跟 limitations 也寫明了：宣告的硬體是 H200；留出集、溫度 0 的那一次計時裡，原始模型在 H200 上 300 列跑不完（1446 秒對 1440 秒的牆鐘、6 列被停下），所以評審在 H200 重跑基線很可能會有沒跑完的列、每列算 0.5，量到的基線比我們表上的低（證據只有這一次，評審跑的是測試集、帶 seed 的 0.7，所以寫 likely，不寫成一定）；交的 E2b 不受影響。那支 E0 計時的四個數（1446 秒、6 列、1.615、0.143）的 job 結果還要放進 kb 的 writeup-sources。
 
 還缺的，照先後：
 

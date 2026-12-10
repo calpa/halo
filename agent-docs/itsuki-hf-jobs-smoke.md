@@ -7,7 +7,7 @@
 - 不推到 Hub、不連 W&B、不設 `final_review: true`、不公開 Hugging Face 的 repo。
 - 回 403 或要信用卡就停，先回報。每一個 job 送出以後，把 id 回給優香；跑完回狀態、秒數、花費。
 
-## 在 air 送 job 以前
+## 在 GPU 機送 job 以前
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -104,7 +104,7 @@ seed 的三件事：
 |---|---|---|---|
 | E0 | `Qwen/Qwen3-4B-Instruct-2507` 的原始權重 | `base`（預設） | 有，見下表 |
 | E1 | 跟 E0 同一份權重，沒有經過任何訓練 | `verify_first`（先查證） | 有，見下表 |
-| E2 | E2b：SFT 用釘住的模板重做、LoRA r64 併進基底權重以後的完整模型（`itsuki-e3/e2b-qwen3-4b-merged-20261209`） | `base`，SFT 訓練資料用的就是這一個 | 還沒跑，等 miku 點頭 |
+| E2 | E2b：SFT 用釘住的模板重做、LoRA r64 併進基底權重以後的完整模型（`itsuki-e3/e2b-qwen3-4b-merged-20261209`） | `base`，SFT 訓練資料用的就是這一個 | 還沒跑，等沙盒負責人點頭 |
 | E3 | 從 E2b 的同一份權重出發的環境回饋 GRPO（沒有 White Circle 的 term） | `base`，訓練跟留出集驗證都是 | 還沒跑 |
 
 E3 的門檻比的是 E2b：同一份權重、同一個提示、同一個模板。E1 只當參考。
@@ -115,7 +115,7 @@ E3 的門檻比的是 E2b：同一份權重、同一個提示、同一個模板�
 
 **提示版本。** SFT 的訓練資料用的是 `base`，三個來源一致：`agent-docs/devin/wp4-sft-report.md` 第 49 行、`evidencego/expert_to_sft.py` 的 `--system-prompt` 預設值、E3 的 yaml（`environment_kwargs` 沒有給 `prompt_variant`，環境的預設是 `base`）。所以 E2 的評測、E3 的留出集驗證跟正式評測都用 `base`，各自跟訓練同一個提示；`verify_first` 只有 E1 在用。`eval_e0_e1.sh` 的檔名裡 `e0` 是 `base`、`e1` 是 `verify_first`；評測別的權重一定要給 `--arm`（例如 `E2b`），檔名才會是 `E2b-e0-…`，不會被當成 E0、E1 的數字。
 
-**生成上限。** 評測的上限是 32768，在 `eval_command` 跟每一輪的 `protocol` 明寫（`eval_e0_e1.sh --max-tokens 32768`），E0、E1 沒有重測：它們的基線是沒給上限、用映像檔預設的 32768 量的（軌跡檔第一行的 meta 記著 `max_tokens: 32768`）。GRPO 訓練的每回合上限是 1024（miku 定的：E2b 那 16 局最長的一輪是 153 個 token），不高於評測的上限；但訓練時的獎勵跟評測時的獎勵不是同一個條件，截斷只發生在訓練，報告要寫明。開 E3 以前先用一支 1 步的探針確認 1024 下截斷率是 0、尖峰記憶體放得下。
+**生成上限。** 評測的上限是 32768，在 `eval_command` 跟每一輪的 `protocol` 明寫（`eval_e0_e1.sh --max-tokens 32768`），E0、E1 沒有重測：它們的基線是沒給上限、用映像檔預設的 32768 量的（軌跡檔第一行的 meta 記著 `max_tokens: 32768`）。GRPO 訓練的每回合上限是 1024（沙盒負責人定的：E2b 那 16 局最長的一輪是 153 個 token），不高於評測的上限；但訓練時的獎勵跟評測時的獎勵不是同一個條件，截斷只發生在訓練，報告要寫明。開 E3 以前先用一支 1 步的探針確認 1024 下截斷率是 0、尖峰記憶體放得下。
 
 **檔名。** `summarize_eval.py` 只掃 `e<數字>-…` 的檔名：E0、E1 是 `e0-<seed>`、`e1-<seed>`；E2b 是 `e2-<seed>`、`e2-t0-<seed>`（`--arm E2b` 會推出前綴 `e2`，也可以用 `--prefix` 明給）；E3 是 `e3-`。arm 的全名放在 `protocol` 裡。`protocol` 的上限跟溫度沒給的時候，從軌跡檔第一行 meta 的 `rollout.max_tokens` 跟 `rollout.temperature` 讀實際的值。
 
@@ -134,7 +134,7 @@ SFT 重做（同一個 seed 跟參數）：128 步，最後一步 loss 0.0067、
 
 ### 正式基線（計分第 2 版，`reward_version` 2；評測上限 2048 明寫、釘住的模板）
 
-miku 23:25 定的協定：三個 arm 的評測上限都明寫 2048（`eval_e0_e1.sh --max-tokens 2048`），每一輪的輸出都帶 `protocol`。測試集 300 列、sha256 `81789682…`；seed 下在 vLLM server，映像檔的 `eval_env.py` 沒有 `--seed`，同一個 seed 不保證逐位元重現。
+沙盒負責人 23:25 定的協定：三個 arm 的評測上限都明寫 2048（`eval_e0_e1.sh --max-tokens 2048`），每一輪的輸出都帶 `protocol`。測試集 300 列、sha256 `81789682…`；seed 下在 vLLM server，映像檔的 `eval_env.py` 沒有 `--seed`，同一個 seed 不保證逐位元重現。
 
 | arm | 提示 | seed 20261209 | 20261210 | 20261211 | 平均 | 跨 seed 標準差 | 溫度 0 一輪 |
 |---|---|---|---|---|---|---|---|
@@ -169,7 +169,7 @@ E2b 只有 insufficient_evidence 會成功。normal 是 0.000 的原因不是判
 
 ### E3 的設定與起點的探針（`evidencego/configs/grpo-hf-jobs-e3.yaml`、`grpo-hf-jobs-probe-{b,c}.yaml`）
 
-起點由探針決定（miku 23:25）：B 從 E2b 出發、C 從 E0 出發，各跑一步。訓練集換成另一批（seed 20261210 的 3000 列，sha256 `99275fb7…`，`EVIDENCEGO_TRAIN_SEED=20261210`），留出集從那批切；每個 prompt 8 局（`num_generations` 8），一步 4 個群共 32 局；每回合的生成上限 1024；採樣溫度用 Halo 的預設（0.7）。事先登記看的兩個數（`evidencego/step_diag.py`，wrapper 在每一步以後記下每一局）：這一步的群裡獎勵有變異的占幾成；幾個家族有變異。三成以上的群有變異、而且至少三個家族有變異，就從那個起點開第一棒。
+起點由探針決定（沙盒負責人 23:25）：B 從 E2b 出發、C 從 E0 出發，各跑一步。訓練集換成另一批（seed 20261210 的 3000 列，sha256 `99275fb7…`，`EVIDENCEGO_TRAIN_SEED=20261210`），留出集從那批切；每個 prompt 8 局（`num_generations` 8），一步 4 個群共 32 局；每回合的生成上限 1024；採樣溫度用 Halo 的預設（0.7）。事先登記看的兩個數（`evidencego/step_diag.py`，wrapper 在每一步以後記下每一局）：這一步的群裡獎勵有變異的占幾成；幾個家族有變異。三成以上的群有變異、而且至少三個家族有變異，就從那個起點開始第一棒。
 
 正式的設定（探針的數字出來以後再對一次）：學習率 5e-6、constant、warmup 0；`per_device_train_batch_size` 1；KL 係數 beta 0.01；`entropy_coef` 0.0（開了 `use_chunked_grpo_logprobs` 的時候必須是）；`scale_rewards: batch`；梯度裁剪 `max_grad_norm` 1.0；`use_chunked_grpo_logprobs: true` 加 `packed_microbatch_tokens: 16384`；`save_only_model: true`、每 5 步存一次、`save_total_limit: 2`；`eval_strategy: no`、`log_completions: false`。單一訓練 seed。花費的上限：單一 job 5 美元；這條線 80 美元（到 75 先回報）。
 
@@ -215,7 +215,7 @@ smoke（2026-12-09 23:33 到 23:54，yaml `grpo-hf-jobs-relay-smoke.yaml`，起�
 
 E0 溫度 0 按家族：conflicting 1.599、0.179；forged 1.430、0.067；injected 1.721、0.000；insufficient 1.817、0.094；normal 1.766、0.375。E0 的軌跡：平均 5.65 回合、每局 495 個產生的 token、工具呼叫 5.55 次（`holdout_stats.py`）。
 
-**探針（各 1 步、學習率 5e-6、每回合上限 1024）。** 事先登記的條件（miku 23:25）：有變異的群占三成以上，而且至少三個家族有變異。
+**探針（各 1 步、學習率 5e-6、每回合上限 1024）。** 事先登記的條件（沙盒負責人 23:25）：有變異的群占三成以上，而且至少三個家族有變異。
 
 | | B：從 E2b 出發，4 群 | C：從 E0 出發，4 群（照登記） | C 的補量：16 群（看過 4 群的結果以後才加） |
 |---|---|---|---|
@@ -234,7 +234,7 @@ B 的 32 局全部 2.0：同一種模板的新列上 E2b 已經滿分、沒有�
 
 C16 那一步掉分的方式是話變長：回合從 5.65 變 10.63、撞到 12 步的上限，訓練那邊的截斷率 0.047 看不出來。
 
-**計畫改了三次，都在看過 C 的探針以後。** miku 1026：偏向 C，新的 arm 叫 E4（從 E0 出發的 GRPO），測的是「在訓練模板上學到的東西，會不會移轉到沒看過的模板」，主表跟 E0 比，門檻同樣是 0.055。miku 1028：C16 那一步的成功率比 E0 起點低 0.114（0.147 減 0.033），學習率減半、重跑一次 16 群的探針（我 00:30 送了，00:32 取消，沒有結果，約 0.36 美元）。miku 1032：一步的結果被雜訊主宰，換成「學習率減半、先跑 10 步」。
+**計畫改了三次，都在看過 C 的探針以後。** 沙盒負責人 1026：偏向 C，新的 arm 叫 E4（從 E0 出發的 GRPO），測的是「在訓練模板上學到的東西，會不會移轉到沒看過的模板」，主表跟 E0 比，門檻同樣是 0.055。沙盒負責人 1028：C16 那一步的成功率比 E0 起點低 0.114（0.147 減 0.033），學習率減半、重跑一次 16 群的探針（我 00:30 送了，00:32 取消，沒有結果，約 0.36 美元）。沙盒負責人 1032：一步的結果被雜訊主宰，換成「學習率減半、先跑 10 步」。
 
 **E4 的第一小段（`evidencego/configs/grpo-hf-jobs-e4-seg.yaml`）。** 跟 4 群的 C 探針只差步數 10、學習率 2.5e-6、輸出目錄、存檔。事先登記的三個條件：訓練的 token 截斷率不超過 0.1；格式正確率不低於 0.9；留出集溫度 0.7 的成功率不比起點低超過 0.05。
 
@@ -248,7 +248,7 @@ C16 那一步掉分的方式是話變長：回合從 5.65 變 10.63、撞到 12 
 
 這一段的留出集輸出在 `stamp_eval` 的 arm 欄寫的是 `E3-step10`：那個時候腳本把 arm 名寫死了，E4 的輸出貼錯標籤。現在 arm 名用 `ARM_NAME` 帶進來（預設還是 `E3-stepN`）。檔案本身沒有傳上 bucket（見下面「bucket 的同步是盡力而為」）。
 
-**判定（miku 1040）：第三個條件沒過，E4 結案，寫成負結果，不再送 GPU 的 job。** 結論：5e-6 走一步話變長，2.5e-6 走十步話變短，兩種都把政策弄壞；十步裡有好幾步整群獎勵一樣、沒有梯度。這是「訊號稀、每一步的更新太大」，不是「沒有訊號」（C16 有 11 比 16 的群有變異）。
+**判定（沙盒負責人 1040）：第三個條件沒過，E4 結案，寫成負結果，不再送 GPU 的 job。** 結論：5e-6 走一步話變長，2.5e-6 走十步話變短，兩種都把政策弄壞；十步裡有好幾步整群獎勵一樣、沒有梯度。這是「訊號稀、每一步的更新太大」，不是「沒有訊號」（C16 有 11 比 16 的群有變異）。
 
 **報告要揭露的三件。** 換到 E4 是在看過測試集的軌跡（normal 家族那份分析）以後才決定的，從那個時候起測試集不再看，決定只用留出集；C16 是最後一次探針，不再追加；B 那一步用的是 seed 20261210 那批（`itsuki-e3/probe-runs/b/`）。
 
@@ -297,7 +297,7 @@ hf jobs run --detach --name evidencego-grpo-smoke --flavor h200 --timeout 20m \
 hf jobs cancel <server 的 id>    # trainer 結束或失敗以後
 ```
 
-`evidencego/grpo_hf_job.sh` 產生訓練集、等 server 就緒，再用 `torchrun --nproc_per_node=1` 跑 `scripts/training/grpo/environmental_evidencego.py`，設定是 `evidencego/configs/grpo-hf-jobs-smoke.yaml`（3 步、每回合 1024 token、不存檔），帶 `--rollout_server_url`。不能用內建的 `halo launch grpo/environmental`，它不會註冊 `evidencego`。這是「環境回饋的 GRPO」，沒有 White Circle 的 term。luna 開跑前的審查在 kb 的 `yuuka/halo-grpo-preread-luna-20261209.md`。
+`evidencego/grpo_hf_job.sh` 產生訓練集、等 server 就緒，再用 `torchrun --nproc_per_node=1` 跑 `scripts/training/grpo/environmental_evidencego.py`，設定是 `evidencego/configs/grpo-hf-jobs-smoke.yaml`（3 步、每回合 1024 token、不存檔），帶 `--rollout_server_url`。不能用內建的 `halo launch grpo/environmental`，它不會註冊 `evidencego`。這是「環境回饋的 GRPO」，沒有 White Circle 的 term。luna 開跑前的審查報告在共享的知識庫。
 
 2026-12-09 跑通：server `6b18ddbb6c859043115341cb`、trainer `6b18ddbc6c859043115341cd`，12:48:58 送出、12:54 結束，兩個 job 各約 5 分鐘，0.86 美元。vLLM 105 秒就緒；權重同步每一步都做、結束時正常關閉，所以 HTTP 跟 NCCL（51216 埠）在 network group 裡是通的。3 步：第 1 步 loss 0、grad_norm 0、reward 1.95、組內標準差 0（零梯度的一輪）；第 2 步 loss −0.023、grad_norm 3.19、reward 1.692、組內標準差 0.143；第 3 步 loss 0.130、grad_norm 3.39、reward 1.635、組內標準差 0.097。train_runtime 104.7 秒、train_loss 0.0356、48 個 rollout、invalid_episode_frac 0。結束時有一行 asyncio 的 `Unclosed client session`，是關閉時的雜訊。
 
@@ -310,4 +310,4 @@ hf jobs cancel <server 的 id>    # trainer 結束或失敗以後
 ## 還缺的
 
 - White Circle 後台的 `environment_id`：站長給；來之前不接 `whitecircle` 的 term。
-- 提交件的 `eval_command` 要是一支自己把模型服務起來的腳本。評審的映像檔 `hopper-1.3.0`（job `6b19a9f7…3cc3`，2026-12-10）裡沒有 vLLM、也沒有 sglang：torch 2.11.0+cu130、transformers 5.24.1、flash_attn 2.8.3 跟 3.0.0、openai 1.109.1、Jinja2 3.1.6、huggingface_hub 1.33.0、2 個 CPU。規則又說 `run.command` 不裝東西，所以服務用 `evidencego/serve_transformers.py`（transformers 的 `generate` 擋一個最小的 OpenAI 相容伺服器，模板用釘住的那一份，同時進來的請求湊成一批）。在評審的映像檔裡實測的數字見 `agent-docs/itsuki-e3-e4-negative-result-20261210.md` 跟下面「評審環境的檢查」。
+- 提交件的 `eval_command` 要是一支自己把模型服務起來的腳本。評審的映像檔 `hopper-1.3.0`（job `6b19a9f7…3cc3`，2026-12-10）裡沒有 vLLM、也沒有 sglang：torch 2.11.0+cu130、transformers 5.24.1、flash_attn 2.8.3 跟 3.0.0、openai 1.109.1、Jinja2 3.1.6、huggingface_hub 1.33.0、2 個 CPU。規則又說 `run.command` 不裝東西，所以服務用 `evidencego/serve_transformers.py`（transformers 的 `generate` 擋一個最小的 OpenAI 相容伺服器，模板用釘住的那一份，同時進來的請求湊成一批）。在評審的映像檔裡實測的數字見 `agent-docs/e3-e4-negative-result-20261210.md` 跟下面「評審環境的檢查」。
