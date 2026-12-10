@@ -773,6 +773,9 @@ def value(flag):
 name, limits = value("--name"), value("--limits-file")
 if limits:
     limits_json = {"gpu_total_gib": 80.0, "gpu": "fake", "attention": "sdpa", "rows_total": 7, "batch": 4, "slots": 2}
+    if not __import__("os").environ.get("FAKE_SERVER_NO_REVISION"):
+        # 真的伺服器多寫這兩個；讀不到 revision 的時候沒有
+        limits_json.update(model=name, revision="0123456789abcdef0123456789abcdef01234567")
     open(limits, "w").write(json.dumps(limits_json) + "\n")
 
 
@@ -886,7 +889,11 @@ def test_eval_in_hopper_runs_end_to_end_in_its_default_mode(tmp_path: Path) -> N
     # 評審跑的就是這一條。cd3025d9fd 起 BASE 只在轉送那個分支裡設，這一條以「BASE: unbound variable」中止，乾跑才抓得到
     done = _dry_run(tmp_path, "default")
     assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout.splitlines()[0].startswith("1 列沒跑完，原因是牆鐘")  # 給評審看的第一行
+    # 給評審看的第一行：量的是哪一個模型、載到的 revision、溫度
+    assert done.stdout.splitlines()[0].startswith(
+        "量的是 模型 Qwen/Qwen3-4B-Instruct-2507（revision 0123456789abcdef0123456789abcdef01234567）、"
+        "溫度 0（貪心，沒有取樣的種子）：1 列沒跑完，原因是牆鐘"
+    )
     assert '"mean_reward": 1.1667' in done.stdout  # (2 + 1 + 0.5) 除以 3：沒跑完的列照 WP15b 算 0.5
     arguments = _eval_args(tmp_path, "default")
     assert arguments[arguments.index("--max-workers") + 1] == "7"  # 照伺服器的 limits.json
@@ -921,7 +928,11 @@ def test_eval_in_hopper_forwards_to_the_organizers_endpoint_with_the_seed_protoc
     finally:
         server.shutdown()
     assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout.splitlines()[0].startswith("1 列沒跑完，原因是牆鐘")
+    # 轉送：這邊沒有載模型，寫上游認得的名稱
+    assert done.stdout.splitlines()[0].startswith(
+        f"量的是 模型 E0（經我們的轉送到 http://127.0.0.1:{upstream_port}，這邊沒有載模型）、seed 7、溫度 0.7："
+        "1 列沒跑完，原因是牆鐘"
+    )
     arguments = _eval_args(tmp_path, "forward")
     assert arguments[arguments.index("--max-workers") + 1] == "32"  # 轉送那條的預設，不是空的
     assert (
@@ -929,6 +940,47 @@ def test_eval_in_hopper_forwards_to_the_organizers_endpoint_with_the_seed_protoc
     )
     (log,) = list((tmp_path / "forward-out").glob("run-*/run.log"))
     assert "轉送：上游連得上" in log.read_text(encoding="utf-8")  # 兩種模式都先等伺服器就緒才放評測進去
+
+
+def test_eval_in_hopper_names_the_measured_model_on_the_first_line_and_in_run_log(tmp_path: Path) -> None:
+    # 評審那一輪要從 stdout 的第一行就看得出量的是哪一個模型（指令帶的名稱或路徑、伺服器載到的 revision）、
+    # seed 跟溫度。沒給 seed 的那一輪是貪心，沒有取樣的種子（SEED 只是檔名的一部分），不能印一個像取樣種子的 seed。
+    revision = "0123456789abcdef0123456789abcdef01234567"
+    named = f"量的是 模型 org/measured（revision {revision}）、"
+    sampled = _dry_run(tmp_path, "measured", EVAL_MODEL="org/measured", EVAL_SEED="20261209")
+    assert sampled.returncode == 0, sampled.stdout + sampled.stderr
+    first, second, *_ = sampled.stdout.splitlines()
+    # 給評審看的那一句（幾列沒跑完、為什麼）接在後面，還在同一行
+    assert first.startswith(named + "seed 20261209、溫度 0.7：1 列沒跑完，原因是牆鐘")
+    assert second.startswith('{"headline"')  # 總結的 JSON 從第二行開始，跟以前一樣
+    (log,) = list((tmp_path / "measured-out").glob("run-*/run.log"))
+    assert "[judge] 量的是 模型 org/measured（revision " + revision + "）、seed 20261209、溫度 0.7" in (
+        log.read_text(encoding="utf-8")
+    )
+    greedy = _dry_run(tmp_path, "greedy", EVAL_MODEL="org/measured")
+    assert greedy.returncode == 0, greedy.stdout + greedy.stderr
+    greedy_first = greedy.stdout.splitlines()[0]
+    assert greedy_first.startswith(named + "溫度 0（貪心，沒有取樣的種子）：1 列沒跑完")
+    assert "seed" not in greedy_first.split("：")[0]  # 貪心那一輪不寫 seed
+    plain = _dry_run(tmp_path, "no-revision", EVAL_MODEL="/models/e2b", FAKE_SERVER_NO_REVISION="1")
+    assert plain.returncode == 0, plain.stdout + plain.stderr
+    assert plain.stdout.splitlines()[0].startswith(
+        "量的是 模型 /models/e2b（沒有 revision：本機路徑，或伺服器沒有寫）、溫度 0（貪心，沒有取樣的種子）：1 列沒跑完"
+    )
+
+
+def test_loaded_revision_reads_the_commit_from_the_cache_and_is_none_for_a_local_path(tmp_path: Path) -> None:
+    # transformers 5.24 的 config 不記 commit（沒有 _commit_hash）：revision 從快取的 snapshots/<commit>/config.json 讀
+    cache = tmp_path / "cache"
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    snapshot = cache / "models--org--name" / "snapshots" / commit
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    (cache / "models--org--name" / "refs").mkdir(parents=True)
+    (cache / "models--org--name" / "refs" / "main").write_text(commit, encoding="utf-8")
+    assert serve_transformers.loaded_revision("org/name", cache_dir=str(cache)) == commit
+    assert serve_transformers.loaded_revision("org/never-cached", cache_dir=str(cache)) is None  # 快取裡沒有這個 repo
+    assert serve_transformers.loaded_revision(str(tmp_path), cache_dir=str(cache)) is None  # 本機路徑沒有 revision
 
 
 def test_eval_in_hopper_writes_outside_the_repo_when_eval_out_is_not_set(tmp_path: Path) -> None:

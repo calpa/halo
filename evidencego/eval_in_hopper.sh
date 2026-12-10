@@ -18,8 +18,9 @@
 #   EVAL_OUT        輸出目錄的根；每一輪開一個唯一的子目錄（run-時間-亂數）。沒給就用系統暫存（$TMPDIR，沒有就是 /tmp）。
 #                   不退到 repo 底下（規則：輸出要在 repo 以外）；EVAL_OUT 或 TMPDIR 指到 repo 裡的不收；兩個都不能用就退出 1。
 #   EVAL_HARD_AFTER_S / EVAL_TERM_GRACE_S  硬殺在啟動以後滿幾秒（預設牆鐘加 300）、TERM 以後再等幾秒就 KILL（預設 10）；給測試縮短用。
-# stdout 的第一行是給評審看的（幾列沒跑完、原因是什麼），接著是 halo 載自哪裡、總結的 JSON；評測自己的輸出都在那一輪
-# 目錄的 run.log。沒跑完的列不算失敗：退出碼是 0。評測自己沒跑完（非 0 退出）才退出 1。
+# stdout 的第一行是給評審看的：量的是哪一個模型（指令帶的名稱或路徑、伺服器載到的 revision）、seed 跟溫度，接著是幾列
+# 沒跑完、原因是什麼；之後是 halo 載自哪裡、總結的 JSON。評測自己的輸出都在那一輪目錄的 run.log（量的是哪一個模型也寫
+# 在裡面）。沒跑完的列不算失敗：退出碼是 0。評測自己沒跑完（非 0 退出）才退出 1，第一行一樣是量的是哪一個模型。
 set -euo pipefail
 START=$(date +%s)
 cd "$(dirname "$0")/.."
@@ -143,6 +144,25 @@ if not forwarding:
     except OSError:
         print("[judge] 伺服器沒有寫 limits.json", flush=True)
 PY
+
+# 實際量的是哪一個模型：指令帶的名稱或路徑、伺服器載到的 revision（Hub 的 commit；本機路徑沒有，伺服器沒有寫也沒有）、
+# seed 跟溫度。沒給 seed 的那一輪是貪心，沒有取樣的種子（SEED 只是檔名的一部分），所以不寫 seed。
+if [ -n "$GIVEN_SEED" ]; then
+  SAMPLE="seed ${GIVEN_SEED}、溫度 0.7"
+else
+  SAMPLE="溫度 0（貪心，沒有取樣的種子）"
+fi
+if [ -n "${EVAL_BASE_URL:-}" ]; then
+  MEASURED="模型 ${EVAL_SERVED_NAME:-$MODEL}（經我們的轉送到 ${EVAL_BASE_URL}，這邊沒有載模型）、${SAMPLE}"
+else
+  REVISION="$(python -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('revision') or '')" "$RUN/limits.json" 2>/dev/null || true)"
+  if [ -n "$REVISION" ]; then
+    MEASURED="模型 ${MODEL}（revision ${REVISION}）、${SAMPLE}"
+  else
+    MEASURED="模型 ${MODEL}（沒有 revision：本機路徑，或伺服器沒有寫）、${SAMPLE}"
+  fi
+fi
+echo "[judge] 量的是 ${MEASURED}"
 if [ -z "${EVAL_BASE_URL:-}" ]; then
   WORKERS="${EVAL_WORKERS:-$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['rows_total'])" "$RUN/limits.json" 2>/dev/null || echo 32)}"
 fi
@@ -186,7 +206,8 @@ SEED_NOTE="$(grep -m1 '沒有 --seed' "$RUN/run.log" || true)"
 [ -z "$SEED_NOTE" ] && SEED_NOTE="評測吃得到 --seed（eval_e0_e1.sh 沒有報說沒有）"
 
 if [ "$STATUS" != 0 ]; then
-  echo "[judge] 評測自己沒有跑完（退出碼 ${STATUS}），run.log 的最後 30 行：" >&3
+  echo "量的是 ${MEASURED}" >&3
+  echo "[judge] 評測自己沒跑完（退出碼 ${STATUS}），run.log 的最後 30 行：" >&3
   tail -n 30 "$RUN/run.log" >&3
   exit 1
 fi
@@ -195,7 +216,7 @@ STEM="$RUN/$PREFIX-t0-$SEED"
 [ -z "$GIVEN_SEED" ] || STEM="$RUN/$PREFIX-$SEED"
 python -m evidencego.judge_summary "$STEM.jsonl" --budget-s "$BUDGET_S" --expect-rows "$ROWS" > "$RUN/summary.txt"
 {
-  head -n 1 "$RUN/summary.txt"
+  echo "量的是 ${MEASURED}：$(head -n 1 "$RUN/summary.txt")"
   tail -n +2 "$RUN/summary.txt"
   echo "[judge] halo 載自 ${HALO_WHERE}；$SEED_NOTE"
   if [ -n "${EVAL_BASE_URL:-}" ]; then

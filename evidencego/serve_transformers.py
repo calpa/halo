@@ -309,6 +309,26 @@ def load_model(name: str, first: str | None = None):
     raise SystemExit(f"三種 attention（{'、'.join(ATTENTIONS)}）在這張卡上都跑不起來")
 
 
+def loaded_revision(name: str, cache_dir: str | None = None) -> str | None:
+    """從 Hub 載的模型，剛剛 `from_pretrained` 用的是快取裡 main 現在指到的 commit（它下載的時候寫 refs/main）。
+    本機路徑沒有 revision；快取裡讀不到也是 None（總結就寫「沒有 revision」）。transformers 5.24 的 config 不記 commit
+    （沒有 `_commit_hash`），所以不從模型物件拿。快取的位置跟 huggingface_hub 一樣：HF_HUB_CACHE，不然 HF_HOME/hub。"""
+    import os  # noqa: PLC0415
+
+    if os.path.isdir(name):
+        return None
+    if cache_dir is None:
+        home = os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface")
+        cache_dir = os.environ.get("HF_HUB_CACHE") or os.path.join(home, "hub")
+    repo_dir = os.path.join(cache_dir, "models--" + name.replace("/", "--"))
+    try:
+        with open(os.path.join(repo_dir, "refs", "main"), encoding="utf-8") as handle:
+            commit = handle.read().strip()
+    except OSError:
+        return None
+    return commit if commit and os.path.isfile(os.path.join(repo_dir, "snapshots", commit, "config.json")) else None
+
+
 class Deadline:
     """牆鐘：從 `started` 算滿 `stop_after` 秒就到期。時鐘可以換（測試用假時鐘）。"""
 
@@ -391,6 +411,8 @@ class Engine(Deadline):
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
         self.model, self.attention = load_model(model, attention)
+        self.model_name = model
+        self.revision = loaded_revision(model)
         if seed is not None:  # 取樣的亂數種子（一次下在啟動的時候；一批一起生，沒辦法逐請求下種子）
             torch.manual_seed(seed)
         config = self.model.config
@@ -422,6 +444,8 @@ class Engine(Deadline):
             "rows_total": self.rows_total,
             "batch": self.batch,
             "slots": self.slots,
+            "model": self.model_name,
+            "revision": self.revision,
         }
 
     def note_memory(self) -> str:
