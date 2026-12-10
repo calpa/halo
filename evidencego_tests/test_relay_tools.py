@@ -596,9 +596,19 @@ def test_transformers_server_rejects_values_it_cannot_convert_and_never_lets_one
         {"temperature": 1001},
         {"top_k": -2},
         {"max_tokens": float("inf")},
-        {"max_tokens": float("nan")},  # max_tokens 給 0 仍然是「沒給」（跟以前一樣）
+        {"max_tokens": float("nan")},
+        {"max_tokens": 1.9},
+        {"max_tokens": True},
+        {"max_tokens": False},
+        {"max_tokens": "2"},
     ):
         assert serve_transformers.sampling_problem({**fine, **broken}) is not None, broken
+    # max_tokens 原本的值是整數就好（2048.0 可以）；給 0 或 0.0 仍然是「沒給」（跟以前一樣）
+    assert serve_transformers.sampling_problem({**fine, "max_tokens": 2048.0}) is None
+    assert serve_transformers.sampling_problem({**fine, "max_tokens": 0}) is None
+    assert serve_transformers.sampling_problem({**fine, "max_tokens": 0.0}) is None
+    assert serve_transformers.cap_of({"max_tokens": 2048.0}) == 2048
+    assert serve_transformers.cap_of({"max_tokens": 0}) == 512
     # 換算本身不丟例外：換算不了的當作沒帶，數值夾在上下限裡（HTTP 那一層已經擋掉，這裡是不讓 worker 死的最後一道）
     assert serve_transformers.sampling_kwargs([{**fine, "temperature": 10**400}]) == {"do_sample": False}
     assert serve_transformers.sampling_kwargs([{**fine, "top_k": 10**400, "top_p": 3}]) == {

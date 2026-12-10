@@ -236,10 +236,11 @@ def sampling_problem(body: dict) -> str | None:
             return "top_k 要是整數"
         if not -1 <= number <= TOP_K_MAX:
             return f"top_k 要是 -1（關掉）或 0 到 {TOP_K_MAX} 之間的整數"
-    try:
-        cap = int(body.get("max_tokens") or 512)
-    except (TypeError, ValueError, OverflowError):
-        return "max_tokens 要是整數"
+    raw = body.get("max_tokens")
+    number = None if isinstance(raw, bool) or raw is None else _finite_number(raw)
+    if raw is not None and (number is None or number != int(number)):
+        return "max_tokens 要是整數"  # 1.9、true、false、字串的 2 都不行；0 跟 0.0 仍然當作沒給
+    cap = int(number or 512)
     if not 0 < cap <= MAX_TOKENS_MAX:
         return "max_tokens 要大於 0"
     if not isinstance(body.get("messages"), list):
