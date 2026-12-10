@@ -202,15 +202,16 @@ notes: >-
   behind the headline are in agent-docs/eval-results/success-counts-20261210.md. In the judges' image
   (hopper-1.3.0, no vLLM) evaluation runs on evidencego/serve_transformers.py: eval_in_hopper.sh stops
   generating 22 minutes after it starts and scores unfinished rows at 0.5 with success false. Measured there
-  for 300 rows: H200 605 seconds and RTX PRO 6000 639 seconds on commit d90d03beb; RTX PRO 6000 666 seconds
+  for 300 rows: H200 605 seconds and RTX PRO 6000 639 seconds on commit d90d03bebc; RTX PRO 6000 666 seconds
   on commit 70bedec938 (flash_attention_2 has no kernel on that card, so sdpa was used). On commit 4ecf49f5,
   the last change to the evaluation code, the same script took 585 seconds on H200 when loading E2b from the
   Hub by repository name (the server answered 21 seconds after the command started, download included) and
   653 seconds on RTX PRO 6000 when loading it from a local path; the records are
   agent-docs/eval-results/smoke-test-hub-20261210.md and judge-timing-20261210.md. In one timing run with a
   1440-second wall clock on H200, the untrained base model did not finish 300 hold-out rows at temperature 0:
-  the command took 1446 seconds, 6 rows were stopped and scored at 0.5, and mean Halo total reward was 1.615
-  against 1.670 from vLLM. The declared hardware is H200, so a baseline rerun there is likely to have
+  the command took 1446 seconds and 6 rows were stopped; counting those 6 rows as 0 gives a mean Halo total
+  reward of 1.6151, and scoring them at 0.5, as the submitted script does, gives 1.625, against 1.670 from
+  vLLM. The declared hardware is H200, so a baseline rerun there is likely to have
   unfinished rows and to come out lower than our table; the submitted model is not affected (585 to 605 seconds).
   run.command is the same script with the submitted model and the first evaluation seed. The environment is new,
   so the script does not exist at the base commit; the comparison is the untrained base model, which the same
