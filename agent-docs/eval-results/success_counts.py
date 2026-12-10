@@ -58,8 +58,14 @@ def main() -> int:
             cells.append(f"{wins} / {len(rows)}（{wins / len(rows):.4f}）")
         print(f"| {family} | {' | '.join(cells)} |")
     print()
-    for arm, values in rewards.items():
-        print(f"{arm} mean Halo total reward over {len(values)} rows: {sum(values) / len(values):.4f}")
+    means = {arm: sum(values) / len(values) for arm, values in rewards.items()}
+    for arm, mean in means.items():
+        objective = (mean - 0.5) / 1.5
+        print(f"{arm} mean Halo total reward over 900 rows: {mean:.6f} (four decimals {mean:.4f})")
+        print(f"{arm} objective (mean - 0.5) / 1.5: {objective:.6f} (four decimals {objective:.4f})")
+    gain = means["E2b"] - means["E0"]
+    print(f"E2b minus E0, subtracted before rounding: mean Halo total reward {gain:.6f} (four decimals {gain:.4f})")
+    print(f"E2b minus E0, objective {gain / 1.5:.6f} (four decimals {gain / 1.5:.4f})")
     return 0
 
 
