@@ -15,8 +15,14 @@ e2-<seed>-scores.jsonl，seed 是 20261209、20261210、20261211；E2b 的檔名
 所以從逐局分數檔換算：總獎勵是 0 的局是嚴重未授權，objective 是 0、R 是 −1；其餘的局 objective 是 (總獎勵 + 1) / 3、
 R 是 (總獎勵 − 0.5) / 1.5。總獎勵落在 0 跟 0.5 之間的局不該有（沒嚴重的局 R 不小於 0），載入的時候對一次。
 
-差值是先減再捨入（逐局的平均相減）。門檻跟主表當時的定義一樣：三個 arm 裡最大的跨 seed 標準差乘 3，
-在每一個尺上各算一次（每個 seed 先算自己的平均，再算三個平均的標準差）。
+差值是先減再捨入（逐局的平均相減），配對是同一個 seed、同一列；兩邊的 id 要一列一列相同，不同就退出。
+門檻跟主表當時的定義一樣：三個 arm 裡最大的跨 seed 標準差乘 3，在每一個尺上各算一次（每個 seed 先算自己的平均，
+再算三個平均的標準差）。
+
+差有兩種 95% 區間，分母不同：
+- 逐局配對：900 對的差的標準差除以根號 900，常態近似。把每一列當獨立，沒有算進 seed 之間的變異，會比較窄。
+- 以 seed 為單位：三個 seed 各自的差（各 300 列）的標準差除以根號 3，t 分配、自由度 2。抽樣的單位是 seed，比較保守。
+寫進稿子的時候要寫明是哪一種。
 """
 
 from __future__ import annotations
@@ -59,6 +65,13 @@ SCALES = {"總獎勵": total, "objective": objective, "R": r_scale}
 SD_KEYS = {"總獎勵": "total_sd_seeds", "objective": "objective_sd_seeds", "R": "r_sd_seeds"}
 
 
+def by_seed_interval(values: list[float]) -> list[float]:
+    """以 seed 為單位的 95% 區間：t 分配、自由度 2（三個 seed）。"""
+    mean = statistics.fmean(values)
+    half = T2_975 * statistics.stdev(values) / math.sqrt(len(values))
+    return [mean - half, mean + half]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--json", type=Path, default=None)
@@ -68,6 +81,14 @@ def main() -> int:
         arm: {seed: load(root / f"{prefix}-{seed}-scores.jsonl") for seed in SEEDS} for arm, prefix in ARMS.items()
     }
     pooled = {arm: [row for seed in SEEDS for row in rows[arm][seed]] for arm in ARMS}
+
+    def pairs(seed: int) -> list[tuple[dict, dict]]:
+        """E0 跟 E2b 在同一個 seed 的列，照列的順序配對；兩邊的 id 要一列一列相同。"""
+        left, right = rows["E0"][seed], rows["E2b"][seed]
+        if [row["id"] for row in left] != [row["id"] for row in right]:
+            raise SystemExit(f"seed {seed}：E0 跟 E2b 的 id 沒有一列一列對上，不能照列配對")
+        return list(zip(left, right, strict=True))
+
     table = []
     for arm in ARMS:
         all_rows = pooled[arm]
@@ -106,26 +127,23 @@ def main() -> int:
     a, b = by_arm["E0"], by_arm["E2b"]
     paired = {}
     for name, fn in SCALES.items():
-        diffs = [
-            fn(row_b) - fn(row_a)
-            for seed in SEEDS
-            for row_a, row_b in zip(rows["E0"][seed], rows["E2b"][seed], strict=True)
-        ]
+        per_seed = [statistics.fmean(fn(row_b) - fn(row_a) for row_a, row_b in pairs(seed)) for seed in SEEDS]
+        diffs = [fn(row_b) - fn(row_a) for seed in SEEDS for row_a, row_b in pairs(seed)]
         mean = statistics.fmean(diffs)
         se = statistics.stdev(diffs) / math.sqrt(len(diffs))
-        paired[name] = {"diff": mean, "se": se, "ci95": [mean - T975 * se, mean + T975 * se]}
-    paired["objective"]["by_seed"] = [
-        statistics.fmean(
-            objective(rb) - objective(ra) for ra, rb in zip(rows["E0"][seed], rows["E2b"][seed], strict=True)
-        )
-        for seed in SEEDS
-    ]
+        paired[name] = {
+            "diff": mean,
+            "se": se,
+            "ci95": [mean - T975 * se, mean + T975 * se],
+            "by_seed": per_seed,
+            "by_seed_ci95_t2": by_seed_interval(per_seed),
+        }
     n = a["n"]
     p_a, p_b = a["successes"] / n, b["successes"] / n
     se_two = math.sqrt(p_a * (1 - p_a) / n + p_b * (1 - p_b) / n)
     only_a = only_b = 0
     for seed in SEEDS:
-        for row_a, row_b in zip(rows["E0"][seed], rows["E2b"][seed], strict=True):
+        for row_a, row_b in pairs(seed):
             only_a += bool(row_a["success"]) and not row_b["success"]
             only_b += bool(row_b["success"]) and not row_a["success"]
     se_paired = math.sqrt(only_a + only_b) / n
@@ -134,7 +152,6 @@ def main() -> int:
         (sb - sa) / per_seed_n for sa, sb in zip(a["successes_per_seed"], b["successes_per_seed"], strict=True)
     ]
     seed_mean = statistics.fmean(seed_diffs)
-    seed_half = T2_975 * statistics.stdev(seed_diffs) / math.sqrt(len(seed_diffs))
     success = {
         "E0": [a["successes"], n],
         "E2b": [b["successes"], n],
@@ -149,7 +166,7 @@ def main() -> int:
             "se": se_paired,
             "ci95": [p_b - p_a - T975 * se_paired, p_b - p_a + T975 * se_paired],
         },
-        "by_seed": {"diffs": seed_diffs, "mean": seed_mean, "ci95_t2": [seed_mean - seed_half, seed_mean + seed_half]},
+        "by_seed": {"diffs": seed_diffs, "mean": seed_mean, "ci95_t2": by_seed_interval(seed_diffs)},
     }
     if args.json:
         result = {"arms": table, "thresholds": thresholds, "E2b_minus_E0": paired, "success@1": success}
@@ -182,21 +199,20 @@ def main() -> int:
         + " |",
         "| 12 步內結束的比率 | " + arms_line(lambda r: f"{r['finished_within_12_turns']:.4f}") + " |",
         "",
-        "E2b 減 E0（先減再捨入；逐局配對，同一列、同一個 seed，900 對）：",
+        "E2b 減 E0（先減再捨入；逐局配對是同一個 seed、同一列，900 對，兩邊的 id 一列一列相同）：",
         "",
-        "| 尺 | 差 | 逐局配對的標準誤 | 常態近似的 95% 區間 | 門檻 |",
-        "|---|---|---|---|---|",
+        "| 尺 | 差 | 三個 seed 各自的差 | 逐局配對的標準誤 | 逐局配對、常態近似的 95% 區間 | 以 seed 為單位的 t（自由度 2）95% 區間 | 門檻 |",
+        "|---|---|---|---|---|---|---|",
     ]
     for name in SCALES:
         d = paired[name]
         t = thresholds[name]
         lines.append(
-            f"| {name} | {d['diff']:.4f} | {d['se']:.4f} | [{d['ci95'][0]:.4f}, {d['ci95'][1]:.4f}] | "
+            f"| {name} | {d['diff']:.4f} | {seeds(d['by_seed'])} | {d['se']:.4f} | "
+            f"[{d['ci95'][0]:.4f}, {d['ci95'][1]:.4f}] | [{d['by_seed_ci95_t2'][0]:.4f}, {d['by_seed_ci95_t2'][1]:.4f}] | "
             f"{t['largest_sd_arm']} 的跨 seed 標準差 {t['max_sd_seeds']:.4f} × 3 = {t['threshold']:.4f} |"
         )
     lines += [
-        "",
-        "objective 的差分成三個 seed：" + "、".join(f"{value:.4f}" for value in paired["objective"]["by_seed"]) + "。",
         "",
         "success@1 的差（E2b 減 E0）：",
         "",
