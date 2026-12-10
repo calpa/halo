@@ -85,7 +85,14 @@ for name in ("environments/rollouts/eval_runner.py", "environments/rollouts/epis
 PY
 
 SERVER=""
-cleanup () { [ -z "$SERVER" ] || kill "$SERVER" 2>/dev/null || true; }
+EVAL_PID=""   # 評測那一組的領頭（它在自己的 process group 裡）；wait 收完以後清空
+cleanup () {
+  if [ -n "$EVAL_PID" ] && kill -0 "$EVAL_PID" 2>/dev/null; then   # 腳本被外面的訊號結束、評測還在跑：那一組一起帶走，不然會留下來
+    kill -TERM -- "-$EVAL_PID" 2>/dev/null || true
+    kill -KILL -- "-$EVAL_PID" 2>/dev/null || true
+  fi
+  [ -z "$SERVER" ] || kill "$SERVER" 2>/dev/null || true
+}
 trap cleanup EXIT
 DATA_ARGS=()
 [ -z "${EVAL_DATA:-}" ] || DATA_ARGS=(--dataset "$EVAL_DATA")
@@ -174,6 +181,7 @@ if kill -0 "$EVAL_PID" 2>/dev/null; then
 else
   wait "$EVAL_PID" || STATUS=$?
 fi
+EVAL_PID=""   # 收完了：以後 cleanup 不會去殺一個已經被回收的 pid
 SEED_NOTE="$(grep -m1 '沒有 --seed' "$RUN/run.log" || true)"
 [ -z "$SEED_NOTE" ] && SEED_NOTE="評測吃得到 --seed（eval_e0_e1.sh 沒有報說沒有）"
 

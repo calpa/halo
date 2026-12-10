@@ -1,10 +1,12 @@
 """接棒合約跟評測協定標記的測試：起訖不合就不放行，標記寫進 JSON 跟軌跡檔的 meta。"""
 
+import contextlib
 import http.server
 import json
 import os
 import queue
 import shutil
+import signal
 import socket
 import subprocess
 import threading
@@ -780,8 +782,8 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _dry_run(tmp_path: Path, name: str, **environment: str) -> subprocess.CompletedProcess[str]:
-    """在一份只有需要的檔的副本裡跑 eval_in_hopper.sh：假的伺服器、假的評測、假的 halo，不需要 GPU。"""
+def _dry_env(tmp_path: Path, name: str, **environment: str) -> tuple[Path, dict[str, str]]:
+    """準備一份只有需要的檔的副本（repo 的根目錄）跟環境變數：假的伺服器、假的評測、假的 halo，不需要 GPU。"""
     root = tmp_path / name
     shutil.copytree(REPO / "evidencego", root / "evidencego", ignore=shutil.ignore_patterns("__pycache__"))
     for relative in (
@@ -815,6 +817,12 @@ def _dry_run(tmp_path: Path, name: str, **environment: str) -> subprocess.Comple
     }
     if env.get("EVAL_OUT") == "":  # EVAL_OUT="" 表示這一輪故意不給（評審跑的是不帶環境變數的指令）
         del env["EVAL_OUT"]
+    return root, env
+
+
+def _dry_run(tmp_path: Path, name: str, **environment: str) -> subprocess.CompletedProcess[str]:
+    """跑一次 eval_in_hopper.sh，跑到它自己結束。"""
+    root, env = _dry_env(tmp_path, name, **environment)
     return subprocess.run(
         ["bash", "evidencego/eval_in_hopper.sh"], cwd=root, env=env, capture_output=True, text=True, timeout=120
     )
@@ -912,15 +920,59 @@ def _is_running(pid: int) -> bool:
     return bool(state) and not state.startswith("Z")
 
 
+def _kill_leftovers(pids: list[int]) -> None:
+    """測試失敗的時候順手把評測底下的子行程殺掉，不留會無限迴圈的行程。"""
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
+
+
 def test_eval_in_hopper_hard_kills_a_hung_eval_together_with_its_children(tmp_path: Path) -> None:
     # 外層的上限過了評測還沒停：整個 process group 先 TERM、寬限以後 KILL，退出碼 124 走「評測自己沒跑完」那一條。
     # 1808a838 這一條的 wait 沒有擋：set -e 之下被殺的評測回 143，腳本直接跳出，評審看不到 run.log 的尾巴（Sol 的審查）
     started = time.monotonic()
     done = _dry_run(tmp_path, "hung", FAKE_EVAL_HANG="1", EVAL_HARD_AFTER_S="3", EVAL_TERM_GRACE_S="1")
     elapsed = time.monotonic() - started
-    assert done.returncode == 1, done.stdout + done.stderr
-    assert "退出碼 124" in done.stdout and "run.log 的最後 30 行" in done.stdout
-    assert elapsed < 30  # 3 秒的上限加 1 秒的寬限，加上啟動跟輪詢的零頭；不是等到 120 秒的牆鐘
     (pids,) = list((tmp_path / "hung-out").glob("run-*/hung-pids.txt"))
     children = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
-    assert len(children) == 2 and not any(_is_running(pid) for pid in children)  # 評測底下的子行程一起走了
+    try:
+        assert done.returncode == 1, done.stdout + done.stderr
+        assert "退出碼 124" in done.stdout and "run.log 的最後 30 行" in done.stdout
+        assert elapsed < 30  # 3 秒的上限加 1 秒的寬限，加上啟動跟輪詢的零頭；不是等到 120 秒的牆鐘
+        assert len(children) == 2
+        assert not any(_is_running(pid) for pid in children)  # 評測底下的子行程一起走了
+    finally:
+        _kill_leftovers(children)
+
+
+def test_eval_in_hopper_kills_the_eval_group_when_it_is_terminated_from_outside(tmp_path: Path) -> None:
+    # Sol 的審查：腳本在評測還在跑的時候被外面的訊號結束，cleanup 以前只殺伺服器，評測那一組會留下來
+    root, env = _dry_env(tmp_path, "signalled", FAKE_EVAL_HANG="1")
+    script = subprocess.Popen(
+        ["bash", "evidencego/eval_in_hopper.sh"],
+        cwd=root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    out = tmp_path / "signalled-out"
+    deadline = time.monotonic() + 20
+    while not list(out.glob("run-*/hung-pids.txt")) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    try:
+        time.sleep(0.3)  # 等檔案寫完
+        (pids,) = list(out.glob("run-*/hung-pids.txt"))  # 評測卡住了，它的子行程都在
+        children = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
+        assert len(children) == 2
+        script.send_signal(signal.SIGTERM)
+        assert script.wait(timeout=20) in (143, -15)  # 照樣是被 TERM 結束的，退出碼沒有被蓋掉
+        script.communicate(timeout=10)
+        time.sleep(0.5)
+        assert not any(_is_running(pid) for pid in children)  # 評測那一組（含不理 TERM 的）跟著走了
+    finally:
+        for found in out.glob("run-*/hung-pids.txt"):
+            _kill_leftovers([int(pid) for pid in found.read_text(encoding="utf-8").split()])
+        if script.poll() is None:
+            script.kill()
+        script.communicate(timeout=10)
