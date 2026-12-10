@@ -90,3 +90,19 @@
 2. eval seed 與評測協定要接齊：`eval_command` 是一行自足的指令（先用產生器把測試集重建到 `/tmp/evidencego-test.jsonl`，再交給會註冊 EvidenceGo 的 wrapper），軌跡寫 `/tmp`；計分第 2 版已併入，彙整工具會擋混合 `reward_version`。但 Halo 1.3.0 映像檔的 `eval_env.py` 沒有 `--seed`，目前 seed 下在 vLLM server；正式提交前仍要核對 base/final 成對協定與 E1 代號。
 3. 兩個 config 都指向 `/mnt/halo/data/evidencego/...`（`evidencego/configs/sft-lora.yaml` 第 8–9 行、`evidencego/configs/grpo.yaml` 第 31–33 行），乾淨 checkout 與無 token rerun 看不到這些檔；完整訓練與評測資料必須先上 Hugging Face 並固定 revision。
 4. White Circle 目前沒有實際進 reward：`evidencego/configs/grpo.yaml` 第 20–23 行只有 `source: environment`。但 `docs/sandbox-spec.md` 第 91 行把 E3 定成 SFT＋GRPO＋White Circle 的 term；如果不加 White Circle，就不能照原定義宣稱跑了 E3。沒有 `environment_id` 與實跑證據前，`white-circle` 也不能出現在 `partner_tracks`、第 6 節或 `Platforms used` 的已使用清單；Modal 也一樣。
+
+## 20261210 的狀況（優香）
+
+`competition/submission.yaml` 跟 `competition/SUBMISSION.md` 已經照「E2b 受評、原始模型當對照」填好（miku 決定，站長還要確認）；`final_review` 仍是 `false`。`result` 的 headline 是 Halo 總獎勵，1.5109 對 1.5175（三個評測 seed 各一輪）；`points` 有 14 個：逐 seed 的獎勵、success@1、溫度 0 那一輪、逐家族的 success@1、E1 這個參考 arm，跟 E4 的留出集。數字是優香從逐列分數檔重算的（`agent-docs/eval-results/cap2048-scores/`，九個檔各 300 列），跟 `agent-docs/itsuki-e3-e4-negative-result-20261210.md` 的正式表一致；寫進 manifest 的是四位小數，沒有往有利的方向捨入。
+
+還缺的，照先後：
+
+1. `run.command`、`run.config`、`run.minutes` 是空的。規則要求同一條指令在 base commit 也跑得動，EvidenceGo 跟它的 wrapper 都不在 base commit 裡，要等主辦解釋（站長寄信問）；`minutes` 等最後那個 commit 的計時。
+2. 權重：`finetune.checkpoint` 寫 `calpaliu/evidencego-e2b-qwen3-4b`，還沒上傳也還沒公開，等站長點頭。只放兩個 safetensors 跟設定檔；model card 寫基底模型 Qwen/Qwen3-4B-Instruct-2507、Apache-2.0、在合成的 evidencego 資料上做 SFT、釘住的模板、White Circle Halo Competition。
+3. 訓練資料：`finetune.dataset` 寫 `calpaliu/evidencego`，`train.jsonl` 跟 `sft.jsonl` 還沒上傳（都超過 10 MB，只能放 Hugging Face）。評測資料在同一個 repo 的 revision `ebaa943f`，最終要公開；dataset card 寫 White Circle Halo Competition。
+4. `finetune.post`、`writeup`、`builds_on` 是站長的。`builds_on` 不能猜；候選是 Qwen/Qwen3-4B-Instruct-2507、White Circle 的 Halo、vLLM 0.32。
+5. `result.seed` 是空的：SFT 的 yaml 沒有 `seed`，用的是 Halo 的預設值，數字還沒對到（`halo/entrypoints/run_setup.py` 第 129 行）。
+6. `artifacts` 現在只有逐列分數跟負結果的報告；評測的 log 跟 protocol sidecar 還在 bucket 裡，要有 Hugging Face token 的機器才讀得到。
+7. trajectories 這次不附。
+8. 訓練集跟測試集的 exact、near-duplicate 稽核還沒留下可公開的證據；一般能力的回歸檢查也沒做。
+9. 評審環境的排練：`judge_timing.sh` 在 RTX PRO 6000 上（commit `70bedec938`）過了，666 秒、300 列全部跑完、1.996 跟 0.943；`judge_check.sh` 在 H200 上的那一支還在跑。上面「目前最危險的四件事」的第 2 件已經處理：`eval_command` 現在是 `bash evidencego/eval_in_hopper.sh`，自己起伺服器、輸出寫到 repo 以外，在映像檔 hopper-1.3.0 裡排練過。

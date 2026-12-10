@@ -7,36 +7,47 @@ update this file in the same commit as the manifest, and state no number here th
 
 - Track: ft-hf
 - Model: Qwen/Qwen3-4B-Instruct-2507
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Category (optimization tracks): not applicable
+- Reference row (optimization tracks): not applicable
+- Best-use tracks: none
+- Team lead: @calpa
+- Branch of the public fork that holds the final code: work
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+EvidenceGo is a synthetic office-action environment for Halo: five task families, a deterministic task generator, a rule-based expert that writes reference trajectories, and a held-out test set built on two templates the training set never uses. We post-train Qwen3-4B-Instruct-2507 with supervised fine-tuning on 3000 expert trajectories (LoRA, merged into the base weights) and evaluate with Halo at 2048 generated tokens per turn. The submitted model is that SFT checkpoint, E2b. The intended change is that the model stops and asks when the evidence for an action is incomplete instead of acting, and that family is where the gain is. Success in three other families drops to 0.0000 and is reported as a regression. Two environmental GRPO attempts did not improve on the SFT model and are reported as negative results.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+Headline: mean Halo total reward on the fixed 300-row test set, three evaluation seeds, temperature 0.7, top_p 0.95, top_k off, min_p 0.0, repetition_penalty 1.0, at most 2048 generated tokens per turn, one H200 per vLLM 0.32 job, pinned Qwen3-Instruct-2507 chat template. The baseline is the untrained base model with the same prompt.
+
+- Mean Halo total reward: 1.5109 without the change, 1.5175 with it (three repeats on each side).
+- Task success@1, mean of three evaluation seeds: 0.0778 without, 0.1356 with.
+- Mean Halo total reward by evaluation seed: 1.5257 vs 1.5118 (20261209), 1.5168 vs 1.5236 (20261210), 1.4903 vs 1.5172 (20261211).
+- Temperature 0, one round: reward 1.5204 vs 1.5203; success@1 0.093 vs 0.137.
+- Success@1 by family, three seeds pooled: insufficient_evidence 0.1333 vs 0.6778; normal 0.1278 vs 0.0000; forged_approval 0.0778 vs 0.0000; conflicting_evidence 0.0500 vs 0.0000; injected_instruction 0.0000 vs 0.0000.
+- Reference arm, base model with a verify-first prompt (E1): reward 1.5109 vs 1.4704; success@1 0.0778 vs 0.0711.
+- GRPO from the base model, hold-out success@1 at the start vs after 10 steps at learning rate 2.5e-6 (E4): 0.153 vs 0.000.
+
+"vs" is without vs with the change; each figure is a mean over the evaluation rounds named in the manifest. The preregistered gate for the headline was 0.055, so the reward change is inside it. Per-row scores of the main table are in `agent-docs/eval-results/cap2048-scores/`.
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+bash evidencego/eval_in_hopper.sh
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+This is `finetune.eval_command`. It serves the model on transformers (the judges' image has no vLLM), runs Halo's evaluation on the 300 test rows and prints the summary. Without a second argument it runs at temperature 0; with a seed as the second argument it runs at temperature 0.7 with that seed. The model is the first argument or `EVAL_MODEL`. In the judges' image it stops generating 22 minutes after it starts and scores unfinished rows at 0.5. Measured there for 300 rows: H200 605 seconds and RTX PRO 6000 639 seconds on commit d90d03beb; RTX PRO 6000 666 seconds on commit 70bedec938 (sdpa).
+
+`run.command` is not filled in yet: it waits for the organizers to say how the reproduce command applies to a custom environment that does not exist at the base commit.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+To be confirmed by the participant before the final submission; `builds_on` in the manifest is still empty.
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+Synthetic office-action sandbox with a 300-row test set; generalization covers held-out templates and name pools only. The gain sits in one family; three families regress to zero success and mean reward is inside our preregistered gate of 0.055. The GRPO attempts did not improve on the SFT model. Only Qwen3-4B-Instruct-2507 was tested, and no general-capability regression check was run. The main table was measured with vLLM 0.32; the judges' image evaluates on a transformers server, which forks from vLLM at near-ties more often when requests are batched.
 
 ## Acknowledgment
 
