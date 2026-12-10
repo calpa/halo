@@ -6,7 +6,7 @@
 #      attention 是 flash_attention_2 跟 sdpa 各跑一次（評審的 node 是哪一種不知道，數值會略有不同）；要求 sdpa 那一次
 #      沒選到 sdpa 就退出 1。
 #   3. 計時：留出集跑兩遍湊 300 列（第二份的 id 加後綴，只為計時），溫度 0、牆鐘 22 分鐘；事先登記的餘量目標是
-#      H200 上 8 分鐘以內、rtx-pro-6000 上 16 分鐘以內，超過就退出 1。
+#      H200 上 8 分鐘以內、rtx-pro-6000 上 16 分鐘以內，超過就退出 1；300 列要都在、都跑完，缺了或沒跑完也退出 1（這個時間不算數）。
 #      第一份的 150 列同時拿來跟 vLLM 的參考比：成功與否逐列相同的占幾成、整體成功率差多少。
 # 留出集重新產生以後要核 sha256（跟參考軌跡同一批列才算數）。halo 載自哪裡、三個關鍵檔的 sha256 印在每一輪的 run.log。
 #
@@ -107,6 +107,29 @@ cut -c1-220 /tmp/T10B-compare.txt
 echo "##### 3. 計時：300 列（留出集乘 2）、溫度 0 #####"
 run_command timed EVAL_ROWS=300 EVAL_DATA="$PWD/evidencego_data/val-x2.jsonl" || { echo "JUDGE-TIMED-FAILED"; FAILED=1; }
 RUN300="$(ls -td "$EVAL_OUT"/run-* | head -n 1)"
+# 計時那一輪的 300 列（留出集乘 2）要都在、都跑完：少了或沒跑完的，這個時間不算數（下面那個比較只管第一份的 150 列）
+TIMED_ROWS="$(python - "$RUN300/e2-t0-20261209.jsonl" evidencego_data/val-x2.jsonl <<'PY'
+import json, sys
+from pathlib import Path
+
+sys.path.insert(0, "/workspace")
+from evidencego import compare_servers
+
+ran = compare_servers.load(Path(sys.argv[1]))
+planned = [json.loads(line)["id"] for line in open(sys.argv[2], encoding="utf-8")]
+missing = [key for key in planned if key not in ran]
+unfinished = sorted(key for key, row in ran.items() if row.get("generation_error"))
+print(json.dumps({
+    "planned": len(planned),
+    "present": len(planned) - len(missing),
+    "missing": missing[:5],
+    "unfinished": unfinished[:5],
+    "ok": not missing and not unfinished and len(ran) == len(planned),
+}, ensure_ascii=False))
+PY
+)"
+echo "計時那一輪的列數：$TIMED_ROWS"
+echo "$TIMED_ROWS" | grep -q '"ok": true' || { echo "JUDGE-TIMING-ROWS-FAILED（計時那一輪有缺的或沒跑完的列，這個時間不算數）"; FAILED=1; }
 # 事先登記的餘量目標：H200 上 8 分鐘以內、rtx-pro-6000 上 16 分鐘以內（牆鐘 22 分鐘）；別的卡只記錄不斷言
 GPU300="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('gpu', ''))" "$RUN300/limits.json" 2>/dev/null)"
 TARGET=""
