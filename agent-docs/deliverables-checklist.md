@@ -78,7 +78,7 @@
 
 ## 20261209 的實跑進度
 
-- Halo 官方 Qwen LoRA SFT smoke 在 Jobs 通過：job `6b18bbce126924c4c851fbd1`，5/5 步，train_loss 1.714。這是 Halo 範例的 smoke，不是 EvidenceGo SFT 正式跑。出處：`origin/gpu-hf`（內部紀錄，沒有隨 repo 公開） 的 `agent-docs/hf-jobs-runbook.md`（commit `3237d866`）。
+- Halo 官方 Qwen LoRA SFT smoke 在 Jobs 通過：job `6b18bbce126924c4c851fbd1`，5/5 步，train_loss 1.714。這是 Halo 範例的 smoke，不是 EvidenceGo SFT 正式跑。出處：`agent-docs/hf-jobs-runbook.md`。
 - 沙盒 pytest 對真的 Halo 在 Jobs 通過：job `6b18d5da126924c4c85222b8`，49 passed in 13.50s。出處同上。
 - E0、E1 已用 reward v2 在 300 列測試集跑三個 seed（20261209、20261210、20261211），輸出在 bucket `evidencego-eval-v2r2/` 且帶 `reward_version: 2`。三 seed 平均：E0 Halo 總獎勵 1.501、success 0.073；E1 1.497、success 0.086。溫度 0 一輪：E0 1.504、success 0.090；E1 1.505、success 0.077。Job：`6b18ec23126924c4c8524ba9`、`6b18ec23126924c4c8524ba7`、`6b18ec236c859043115360e2`、`6b18ec236c859043115360e0`。
 - 第 1 版計分的舊數字（E0 1.521、E1 1.514 等）只當歷史參考，不能當 reward v2 結果。
