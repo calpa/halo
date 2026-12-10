@@ -9,6 +9,7 @@
 
 比的是剖析以前的全文字（含 `<tool_call>`）。不一樣的時候印出第一個不同的字附近，跟三種生法各花的秒數，看時間花在哪。
 提示字串跟 token 都跟伺服器一樣：同一份釘住的模板渲染好的字串，補在左邊，每一段 32 個 token。
+token 的數量數的是結束的 token 以前的 token（跟伺服器回的 completion_tokens 一樣），不是解碼以後的字數。
 """
 
 from __future__ import annotations
@@ -64,7 +65,13 @@ def main() -> int:
     engine.model = model  # Engine.generate 讀這幾個
     engine.chunk = args.chunk
 
-    def one_shot(prompt: str) -> str:
+    def text_and_tokens(generated: list[int]) -> tuple[str, list[int]]:
+        """跟伺服器一樣在結束的 token 以前切掉（Engine.advance 的 kept），回剖析以前的全文字跟留下來的 token。"""
+        stop = st.stopped(generated, ends, args.max_tokens)
+        kept = generated[: stop if stop is not None else len(generated)]
+        return tokenizer.decode(kept, skip_special_tokens=True), kept
+
+    def one_shot(prompt: str) -> tuple[str, list[int]]:
         ids = tokenizer(prompt, add_special_tokens=False, return_tensors="pt")["input_ids"].to("cuda")
         with torch.inference_mode():
             out = model.generate(
@@ -74,10 +81,10 @@ def main() -> int:
                 pad_token_id=tokenizer.pad_token_id,
                 eos_token_id=list(st.END_TOKENS),
             )
-        return tokenizer.decode(out[0, ids.shape[1] :], skip_special_tokens=True)
+        return text_and_tokens(out[0, ids.shape[1] :].tolist())
 
-    def through_server(prompts: list[str]) -> tuple[list[str], int]:
-        """走伺服器的路（補在左邊、分段生），回每一列剖析以前的全文字跟生了幾段。"""
+    def through_server(prompts: list[str]) -> tuple[list[str], list[list[int]], int]:
+        """走伺服器的路（補在左邊、分段生），回每一列剖析以前的全文字、留下來的 token 跟生了幾段。"""
         items = [
             {"body": {"temperature": 0, "max_tokens": args.max_tokens}, "reply": queue.Queue(maxsize=1)}
             for _ in prompts
@@ -91,38 +98,39 @@ def main() -> int:
         while group.waiting:
             engine.advance(group)
             segments += 1
-        texts = []
+        texts, tokens = [], []
         for row in range(len(items)):
-            stop = st.stopped(group.tokens[row], ends, args.max_tokens)
-            tokens = group.tokens[row]
-            texts.append(
-                tokenizer.decode(tokens[: stop if stop is not None else len(tokens)], skip_special_tokens=True)
-            )
-        return texts, segments
+            text, kept = text_and_tokens(group.tokens[row])
+            texts.append(text)
+            tokens.append(kept)
+        return texts, tokens, segments
 
     rows = []
     for turn in turns:
         started = time.monotonic()
-        whole = one_shot(turn["prompt"])
+        whole, whole_tokens = one_shot(turn["prompt"])
         whole_seconds = time.monotonic() - started
         started = time.monotonic()
-        piece, piece_segments = through_server([turn["prompt"]])
+        piece, piece_tokens, piece_segments = through_server([turn["prompt"]])
         rows.append(
             {
                 "id": turn["id"],
                 "prompt_tokens": turn["prompt_tokens"],
                 "whole": whole,
+                "whole_tokens": len(whole_tokens),
                 "piece": piece[0],
+                "piece_tokens": len(piece_tokens[0]),
                 "whole_seconds": round(whole_seconds, 2),
                 "piece_seconds": round(time.monotonic() - started, 2),
                 "piece_segments": piece_segments,
             }
         )
     started = time.monotonic()
-    together, together_segments = through_server([turn["prompt"] for turn in turns])
+    together, together_tokens, together_segments = through_server([turn["prompt"] for turn in turns])
     together_seconds = time.monotonic() - started
-    for row, batched in zip(rows, together, strict=True):
+    for row, batched, batched_tokens in zip(rows, together, together_tokens, strict=True):
         row["batched"] = batched
+        row["batched_tokens"] = len(batched_tokens)
     longest = max(row["prompt_tokens"] for row in rows)
     padding = sum(longest - row["prompt_tokens"] for row in rows)
 
@@ -132,7 +140,8 @@ def main() -> int:
         "batch_same": 0,
         "longest_prompt_tokens": longest,
         "padding_tokens_total": padding,
-        "generated_tokens": sum(len(row["whole"]) for row in rows),
+        "generated_tokens": sum(row["whole_tokens"] for row in rows),
+        "batched_generated_tokens": sum(row["batched_tokens"] for row in rows),
         "one_shot_seconds": round(sum(row["whole_seconds"] for row in rows), 2),
         "chunked_single_seconds": round(sum(row["piece_seconds"] for row in rows), 2),
         "batched_seconds": round(together_seconds, 2),
@@ -145,7 +154,9 @@ def main() -> int:
         summary["batch_same"] += batch_gap is None
         record = {
             "id": row["id"],
-            "tokens": len(row["whole"]),
+            "tokens": row["whole_tokens"],
+            "分段生 token": row["piece_tokens"],
+            "整批生 token": row["batched_tokens"],
             "分段": "同" if chunk_gap is None else f"第 {chunk_gap} 個字起不同",
             "湊批": "同" if batch_gap is None else f"第 {batch_gap} 個字起不同",
             "一次生完秒": row["whole_seconds"],
