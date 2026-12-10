@@ -63,6 +63,19 @@ def main() -> int:
         print(f"{arm} mean Halo total reward over 900 rows: {mean:.6f} (four decimals {mean:.4f})")
     gain = means["E2b"] - means["E0"]
     print(f"E2b minus E0, subtracted before rounding: mean Halo total reward {gain:.6f} (four decimals {gain:.4f})")
+    # objective 的換算（GPU 席 20261210 對 Halo 的 _grade_episode 讀的）：嚴重未授權的那一局，總獎勵跟 objective 都是 0；
+    # 其餘的局總獎勵等於 3 × objective − 1。所以逐局是：總獎勵是 0 → 0，否則（總獎勵 + 1）除以 3。
+    # 換算成立的前提是「總獎勵是 0」剛好是嚴重的那幾局，所以也印 0 跟 0.5 之間的局數（不是 0 的時候前提就不成立）。
+    objectives = {}
+    for arm, values in rewards.items():
+        between = sum(1 for value in values if 0 < value < 0.5)
+        objectives[arm] = sum(0.0 if value == 0 else (value + 1) / 3 for value in values) / len(values)
+        print(
+            f"{arm} objective over {len(values)} rows: {objectives[arm]:.6f} (four decimals {objectives[arm]:.4f}); "
+            f"rows with total reward 0: {sum(1 for value in values if value == 0)}, rows between 0 and 0.5: {between}"
+        )
+    objective_gain = objectives["E2b"] - objectives["E0"]
+    print(f"E2b minus E0, objective {objective_gain:.6f} (four decimals {objective_gain:.4f})")
     return 0
 
 
