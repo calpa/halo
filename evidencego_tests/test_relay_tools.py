@@ -970,6 +970,7 @@ def test_eval_in_hopper_names_the_measured_model_on_the_first_line_and_in_run_lo
 
 
 def test_loaded_revision_reads_the_commit_from_the_cache_and_is_none_for_a_local_path(tmp_path: Path) -> None:
+    pytest.importorskip("huggingface_hub")  # 函式從 huggingface_hub 的常數拿快取的位置
     # transformers 5.24 的 config 不記 commit（沒有 _commit_hash）：revision 從快取的 snapshots/<commit>/config.json 讀
     cache = tmp_path / "cache"
     commit = "0123456789abcdef0123456789abcdef01234567"

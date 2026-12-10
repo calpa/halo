@@ -312,15 +312,15 @@ def load_model(name: str, first: str | None = None):
 def loaded_revision(name: str, cache_dir: str | None = None) -> str | None:
     """從 Hub 載的模型，剛剛 `from_pretrained` 用的是快取裡 main 現在指到的 commit（它下載的時候寫 refs/main）。
     本機路徑沒有 revision；快取裡讀不到也是 None（總結就寫「沒有 revision」）。transformers 5.24 的 config 不記 commit
-    （沒有 `_commit_hash`），所以不從模型物件拿。快取的位置跟 huggingface_hub 一樣：HF_HUB_CACHE，不然 HF_HOME/hub。"""
+    （沒有 `_commit_hash`），所以不從模型物件拿。快取的位置用 huggingface_hub 的常數 HF_HUB_CACHE，跟函式庫同一個
+    （舊的 HUGGINGFACE_HUB_CACHE 設了，它也會跟著動）；`cache_dir` 給了就用給的（測試用）。"""
     import os  # noqa: PLC0415
+
+    from huggingface_hub.constants import HF_HUB_CACHE  # noqa: PLC0415
 
     if os.path.isdir(name):
         return None
-    if cache_dir is None:
-        home = os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface")
-        cache_dir = os.environ.get("HF_HUB_CACHE") or os.path.join(home, "hub")
-    repo_dir = os.path.join(cache_dir, "models--" + name.replace("/", "--"))
+    repo_dir = os.path.join(cache_dir or HF_HUB_CACHE, "models--" + name.replace("/", "--"))
     try:
         with open(os.path.join(repo_dir, "refs", "main"), encoding="utf-8") as handle:
             commit = handle.read().strip()
