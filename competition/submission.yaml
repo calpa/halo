@@ -181,7 +181,7 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: ["agent-docs/eval-results/cap2048-scores/", "agent-docs/eval-results/success-counts-20261210.md", "agent-docs/e3-e4-negative-result-20261210.md", "agent-docs/devin/wp5-split-audit.md"]       # paths with logs, traces or profiles
+artifacts: ["agent-docs/eval-results/cap2048-scores/", "agent-docs/eval-results/success-counts-20261210.md", "agent-docs/e3-e4-negative-result-20261210.md", "agent-docs/devin/wp5-split-audit.md", "agent-docs/eval-results/platform-jobs.csv", "agent-docs/eval-results/platform-jobs-20261211.md", "agent-docs/eval-results/platform_jobs_cost.py"]       # paths with logs, traces or profiles
 agents:             # coding agents used: - {name: "Claude Code", model: "..."}
   - {name: "omp", model: "zai/glm-5.4"}
   - {name: "Devin CLI", model: "SWE-2.1 High"}
@@ -204,7 +204,7 @@ notes: >-
   generating 22 minutes after it starts and scores unfinished rows at 0.5 with success false. Measured there
   for 300 rows: H200 605 seconds and RTX PRO 6000 639 seconds on commit d90d03bebc; RTX PRO 6000 666 seconds
   on commit 70bedec938 (flash_attention_2 has no kernel on that card, so sdpa was used). On commit 4ecf49f5,
-  the last change to the evaluation code, the same script took 585 seconds on H200 when loading E2b from the
+  the last change to what the evaluation generates, the same script took 585 seconds on H200 when loading E2b from the
   Hub by repository name (the server answered 21 seconds after the command started, download included) and
   653 seconds on RTX PRO 6000 when loading it from a local path; the records are
   agent-docs/eval-results/smoke-test-hub-20261210.md and judge-timing-20261210.md. In one timing run with a
@@ -212,17 +212,23 @@ notes: >-
   the command took 1446 seconds and 6 rows were stopped; counting those 6 rows as 0 gives a mean Halo total
   reward of 1.6151, and scoring them at 0.5, as the submitted script does, gives 1.625, against 1.670 from
   vLLM. The declared hardware is H200, so a baseline rerun there is likely to have
-  unfinished rows and to come out lower than our table; the submitted model is not affected (585 to 605 seconds).
+  unfinished rows and to come out lower than our table; the submitted model is not affected (585 to 605 seconds
+  at temperature 0; 634 seconds with a seed).
   run.command is the same script with the submitted model and the first evaluation seed. The environment is new,
   so the script does not exist at the base commit; the comparison is the untrained base model, which the same
   script scores when it is called with no model. finetune.eval_command takes the model as its first argument and
   falls back to the EVAL_MODEL environment variable; with neither it scores Qwen/Qwen3-4B-Instruct-2507. The
   second argument (or EVAL_SEED) is the evaluation seed; without it the run is at temperature 0.
   The model (calpaliu/evidencego-e2b-qwen3-4b) and the dataset (calpaliu/evidencego: test.jsonl, train.jsonl,
-  sft.jsonl, sft-stats.json) are public on Hugging Face. run.minutes is 12: the same script took 585 to 605
-  seconds on H200 for 300 hold-out rows at temperature 0, and run.command instead scores the 300 test rows at
-  temperature 0.7, a workload that has not been timed in the judges' image; the script's own wall clock is 22
-  minutes. finetune.post, writeup and builds_on are the participant's to fill.
+  sft.jsonl, sft-stats.json) are public on Hugging Face. run.command itself ran once with no credentials on H200,
+  on commit 6b1563456d6e: exit code 0, all 300 rows finished, the server ready 24 seconds after the command
+  started, 634 seconds by the script's own clock and 644 on the platform's (queue included). run.minutes is 12:
+  644 seconds is 11 minutes rounded up, and one minute is added in case the download or the queue is slower; the
+  script's own wall clock is 22 minutes. That commit changes only the arguments eval_in_hopper.sh hands to the
+  evaluation and the name of the file it reads, so the timings above still hold. Two earlier anonymous runs of
+  the command had stopped before any row was scored, because no arm was passed for a model that is not the base
+  model; a wrong file name for the results was a second defect, found and fixed with it. The list of jobs behind
+  the submission, with seconds and cost, is agent-docs/eval-results/platform-jobs.csv.
 limitations: >-
   Synthetic office-action sandbox with a 300-row test set; generalization covers held-out templates and name
   pools only. The gain sits in one family: task success@1 in insufficient_evidence goes from 0.1333 to
@@ -236,7 +242,7 @@ limitations: >-
   The declared hardware is H200, and in one hold-out timing run the untrained base model did not finish
   300 rows there within the wall clock (1446 seconds against 1440, 6 rows stopped), so a baseline rerun on
   H200 is likely to have unfinished rows, scored at 0.5, and to come out lower than our table; the
-  submitted model finishes (585 to 605 seconds).
+  submitted model finishes (585 to 605 seconds at temperature 0, 634 with a seed).
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
