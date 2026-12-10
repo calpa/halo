@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 只計時的排練，給 80 GB 上下的卡用（rtx-pro-6000 96 GB 在規則列的評審硬體裡；a100-large 80 GB 是備援）。
-# E0、溫度 0、留出集乘 2 的 300 列，用真的 eval_command（evidencego/eval_in_hopper.sh）。印出：照顯示記憶體定出來的同時列數、
-# 用哪一種 attention、KV 跟 torch 記憶體的尖峰、整支的秒數。
+# E0、溫度 0、留出集乘 2 的 300 列，用真的 eval_command（evidencego/eval_in_hopper.sh），牆鐘用提交的預設（22 分鐘）、不覆寫。
+# 印出：照顯示記憶體定出來的同時列數、用哪一種 attention、KV 跟 torch 記憶體的尖峰、整支的秒數。
 #
 #   hf jobs run --flavor rtx-pro-6000 … -v hf://datasets/calpaliu/evidencego-halo-src:/src:ro \
 #     -v hf://buckets/calpaliu/halo-runs:/outputs:ro public.ecr.aws/whitecircle/halo:hopper-1.3.0 \
@@ -29,7 +29,7 @@ print(f"val-x2.jsonl：{len(rows)} 列乘 2")
 PY
 
 START=$(date +%s)
-EVAL_BUDGET_S=1440 EVAL_ROWS=300 EVAL_DATA="$PWD/evidencego_data/val-x2.jsonl" EVAL_OUT="${EVAL_OUT:-/tmp/judge-timing}" \
+EVAL_ROWS=300 EVAL_DATA="$PWD/evidencego_data/val-x2.jsonl" EVAL_OUT="${EVAL_OUT:-/tmp/judge-timing}" \
   bash evidencego/eval_in_hopper.sh > /tmp/timing-stdout.txt 2> /tmp/timing-stderr.txt
 RC=$?
 echo "=== eval_command：退出碼 ${RC}，用了 $(( $(date +%s) - START )) 秒（含模型下載跟載入）==="
